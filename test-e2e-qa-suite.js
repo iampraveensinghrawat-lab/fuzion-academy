@@ -40,9 +40,9 @@ function postRequest(urlPath, data, port = 3000) {
         res.on('data', (c) => (body += c));
         res.on('end', () => {
           try {
-            resolve({ statusCode: res.statusCode, body: JSON.parse(body), raw: body });
+            resolve({ statusCode: res.statusCode, headers: res.headers, body: JSON.parse(body), raw: body });
           } catch (e) {
-            resolve({ statusCode: res.statusCode, raw: body });
+            resolve({ statusCode: res.statusCode, headers: res.headers, raw: body });
           }
         });
       }
@@ -214,13 +214,74 @@ async function runSuite() {
       const ssrfArbitraryDomain = await getRequest('/api/game-runner?url=https://evil-attacker.com/exploit.html');
       recordTest('OWASP (SSRF)', 'Blocks unauthorized non-Supabase domains in game-runner (HTTP 403 Forbidden)', ssrfArbitraryDomain.statusCode === 403);
 
-      // SQL Injection resilience on endpoints
+      // SQL Injection payload handled safely by schema rejection
       const sqliTest = await postRequest('/api/auth/login', {
         emailOrMobile: "' OR '1'='1' --",
         password: "' OR '1'='1' --",
         role: 'student',
       });
-      recordTest('OWASP (SQLi)', 'SQL Injection payload in login handled safely without crashing (HTTP 200/401)', sqliTest.statusCode === 200 || sqliTest.statusCode === 401);
+      recordTest('OWASP (SQLi)', 'SQL Injection payload safely rejected by input validation schema (HTTP 400)', sqliTest.statusCode === 400);
+
+      // Strict Input Schema: Rejection of unknown properties
+      const unknownPropTest = await postRequest('/api/auth/login', {
+        emailOrMobile: 'student@fuzion.com',
+        password: 'Password@123',
+        role: 'student',
+        __injectedField: 'exploit',
+      });
+      recordTest('Input Validation', 'Strict schema rejects unexpected properties with HTTP 400', unknownPropTest.statusCode === 400 && String(unknownPropTest.body?.details || '').includes('__injectedField'));
+
+      // Rate Limiting Headers Verification
+      const rateLimitCheck = await getRequest('/api/games');
+      const hasRateHeaders = Boolean(
+        rateLimitCheck.headers['x-ratelimit-limit'] &&
+        rateLimitCheck.headers['x-ratelimit-remaining'] &&
+        rateLimitCheck.headers['x-ratelimit-reset']
+      );
+      recordTest('Rate Limiting', 'Tiered Rate Limit headers present on API responses', hasRateHeaders);
+
+      // Exponential Backoff Protection against Credential Stuffing
+      const attackEmail = `target_${Date.now()}@fuzion.com`;
+      let backoffTriggered = false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const failAttempt = await postRequest('/api/auth/login', {
+          emailOrMobile: attackEmail,
+          password: 'wrong',
+          role: 'student',
+        });
+        if (failAttempt.statusCode === 429 && failAttempt.headers['retry-after']) {
+          backoffTriggered = true;
+          break;
+        }
+      }
+      recordTest('Rate Limiting (Backoff)', 'Consecutive auth failures trigger exponential backoff (HTTP 429 & Retry-After)', backoffTriggered);
+
+      // Information Leakage & Fingerprint Stripping
+      const poweredByHeader = rateLimitCheck.headers['x-powered-by'];
+      recordTest('Info Leakage', 'X-Powered-By header is stripped to prevent server fingerprinting', poweredByHeader === undefined);
+
+      // Safe Error Handling: Malformed JSON payload returns clean message without stack traces
+      const malformedPayload = await new Promise((resolve) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: 3000,
+            path: '/api/auth/login',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': 14 },
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (d) => (body += d));
+            res.on('end', () => resolve({ statusCode: res.statusCode, raw: body }));
+          }
+        );
+        req.on('error', () => resolve({ statusCode: 500, raw: '' }));
+        req.write('{malformed_json');
+        req.end();
+      });
+      const noStackLeak = !malformedPayload.raw.includes('at ') && !malformedPayload.raw.includes('node_modules');
+      recordTest('Error Handling', 'Malformed JSON returns clean HTTP 400 without leaking stack traces or internal paths', malformedPayload.statusCode === 400 && noStackLeak);
 
       // XSS Input Sanitization verification
       const xssInQuiz = await postRequest('/api/quizzes', {

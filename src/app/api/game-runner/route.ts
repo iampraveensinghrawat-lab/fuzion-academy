@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export const dynamic = 'force-dynamic';
 
@@ -49,7 +50,6 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (error: any) {
-    console.error('Game Runner fetch error:', error);
-    return new NextResponse(`Error loading HTML game: ${error.message}`, { status: 500 });
+    return safeErrorResponse(error, 'Error loading interactive game', 500);
   }
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export const dynamic = 'force-dynamic';
 
@@ -366,7 +367,6 @@ Only output valid JSON. No markdown fences.`;
       source: 'linguistic-engine',
     });
   } catch (error: any) {
-    console.error('Speaking evaluate route error:', error);
-    return NextResponse.json({ error: error.message || 'Analysis failed' }, { status: 500 });
+    return safeErrorResponse(error, 'Speaking evaluation analysis failed', 500);
   }
 }

@@ -19,6 +19,10 @@ yarn-error.log*
 # Environment Variables (Secrets)
 .env*.local
 .env
+.env.production
+.env.development
+.env*.production
+.env*.development
 
 # TypeScript
 *.tsbuildinfo

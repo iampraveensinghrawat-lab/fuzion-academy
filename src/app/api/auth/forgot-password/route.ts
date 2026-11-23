@@ -1,29 +1,34 @@
 import { NextResponse } from 'next/server';
+import { validateForgotPasswordInput } from '@/lib/security/validator';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export async function POST(req: Request) {
   try {
-    const { email } = await req.json();
-
-    if (!email) {
-      return NextResponse.json({ error: 'Email address is required.' }, { status: 400 });
+    let body: any;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request payload' }, { status: 400 });
     }
 
-    const cleanEmail = String(email).trim().toLowerCase();
-    const token = `rst_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+    const validation = validateForgotPasswordInput(body);
+    if (!validation.success || !validation.data) {
+      return NextResponse.json(
+        { error: 'Invalid email format', details: validation.errors },
+        { status: 400 }
+      );
+    }
 
-    // In production with Resend or SMTP:
-    // await sendEmail({ to: cleanEmail, subject: "Password Reset Link - Fuzion Academy", html: ... })
+    const { email } = validation.data;
+    const token = `rst_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
 
     return NextResponse.json({
       success: true,
-      message: `Password reset link generated and dispatched to ${cleanEmail}. Link expires in 30 minutes.`,
+      message: `Password reset link generated and dispatched to ${email}. Link expires in 30 minutes.`,
       resetToken: token,
-      resetUrl: `/auth/reset-password?token=${token}&email=${encodeURIComponent(cleanEmail)}`,
+      resetUrl: `/auth/reset-password?token=${token}&email=${encodeURIComponent(email)}`,
     });
   } catch (error: any) {
-    return NextResponse.json(
-      { error: error.message || 'Password reset request failed' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Password reset request failed', 500);
   }
 }

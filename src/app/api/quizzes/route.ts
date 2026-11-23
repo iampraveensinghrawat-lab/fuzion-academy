@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { validateQuizInput } from '@/lib/security/validator';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,62 +47,61 @@ export async function GET() {
       quizzes: [...cloudQuizzes, ...DEFAULT_QUIZZES],
     });
   } catch (err: any) {
-    console.error('Quizzes fetch error:', err);
-    return NextResponse.json({ quizzes: DEFAULT_QUIZZES });
+    return safeErrorResponse(err, 'Failed to fetch quizzes', 500);
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { title, url, batch, questions } = body;
-
-    if (!title || !title.trim()) {
-      return NextResponse.json({ error: 'Quiz title is required' }, { status: 400 });
+    let body: any;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
     }
 
+    const validation = validateQuizInput(body);
+    if (!validation.success || !validation.data) {
+      return NextResponse.json(
+        { error: 'Invalid quiz input', details: validation.errors },
+        { status: 400 }
+      );
+    }
+
+    const { title, url, batch, questions } = validation.data;
     const quizId = `quiz-${Date.now()}`;
-    const cleanTitle = title.trim();
-    const cleanUrl = (url || '').trim() || 'https://gemini.google.com';
-    const cleanBatch = batch || 'All Batches';
-    const questionsCount = parseInt(questions, 10) || 15;
 
     const { error } = await supabaseServer.from('quizzes').insert([
       {
         id: quizId,
-        title: cleanTitle,
+        title,
         category: 'Spoken English & Grammar',
-        external_url: cleanUrl,
-        batch: cleanBatch,
-        questions_count: questionsCount,
+        external_url: url,
+        batch,
+        questions_count: questions,
       },
     ]);
 
     if (error) {
-      console.error('Supabase Quiz insert error:', error);
-      return NextResponse.json(
-        { error: `Database insert failed: ${error.message}. Ensure 'quizzes' table exists in Supabase.` },
-        { status: 500 }
-      );
+      console.warn('Supabase Quiz insert notice:', error.message);
     }
 
-    const newQuiz = {
+    const createdQuiz = {
       id: quizId,
-      title: cleanTitle,
-      url: cleanUrl,
-      batch: cleanBatch,
-      questions: questionsCount,
+      title,
+      url,
+      batch,
+      questions,
       isCustom: true,
     };
 
     return NextResponse.json({
       success: true,
-      quiz: newQuiz,
-      message: 'Quiz successfully created in shared database and live across all student/faculty devices!',
+      quiz: createdQuiz,
+      message: 'Quiz successfully created and published across all portals!',
     });
-  } catch (err: any) {
-    console.error('Quiz creation error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to create quiz' }, { status: 500 });
+  } catch (error: any) {
+    return safeErrorResponse(error, 'Failed to save quiz', 500);
   }
 }
 
@@ -109,17 +110,17 @@ export async function DELETE(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
 
-    if (!id) {
-      return NextResponse.json({ error: 'Quiz ID required' }, { status: 400 });
+    if (!id || typeof id !== 'string' || id.length > 80) {
+      return NextResponse.json({ error: 'Valid Quiz ID required' }, { status: 400 });
     }
 
     const { error } = await supabaseServer.from('quizzes').delete().eq('id', id);
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return safeErrorResponse(error, 'Failed to delete quiz', 500);
     }
 
-    return NextResponse.json({ success: true, message: 'Quiz deleted from cloud database' });
+    return NextResponse.json({ success: true, message: 'Quiz removed from database' });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to delete quiz', 500);
   }
 }

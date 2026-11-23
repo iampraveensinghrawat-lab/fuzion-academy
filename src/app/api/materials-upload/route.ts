@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { validatePdfContent, sanitizeUploadFilename } from '@/lib/security/fileUploadSecurity';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export async function POST(req: Request) {
   try {
@@ -15,24 +17,36 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'No PDF file provided' }, { status: 400 });
     }
 
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      return NextResponse.json({ error: 'Only PDF files are supported' }, { status: 400 });
+    const arrayBuffer = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
+    // Deep Content & Magic Byte Verification
+    const contentCheck = validatePdfContent(buffer, file.name);
+    if (!contentCheck.valid) {
+      return NextResponse.json(
+        { error: contentCheck.error || 'Invalid or unverified PDF content' },
+        { status: 400 }
+      );
     }
 
-    // Sanitize filename
-    const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const materialsDir = path.join(process.cwd(), 'public', 'materials');
+    // Sanitize filename to prevent directory traversal
+    const safeBaseName = sanitizeUploadFilename(file.name, 'pdf');
+    const cleanFileName = `${Date.now()}_${safeBaseName}`;
+
+    // Isolated storage path strictly inside public/materials
+    const materialsDir = path.resolve(process.cwd(), 'public', 'materials');
 
     try {
       if (!fs.existsSync(materialsDir)) {
         fs.mkdirSync(materialsDir, { recursive: true });
       }
-      const filePath = path.join(materialsDir, cleanFileName);
-      const buffer = Buffer.from(await file.arrayBuffer());
+      const filePath = path.resolve(materialsDir, cleanFileName);
+      if (!filePath.startsWith(materialsDir)) {
+        return NextResponse.json({ error: 'Illegal file path resolution' }, { status: 403 });
+      }
       await fs.promises.writeFile(filePath, buffer);
     } catch (fsErr: any) {
-      // In serverless environments like Vercel with read-only root filesystems, log and continue gracefully
-      console.warn('Filesystem write notice (e.g. Vercel serverless read-only filesystem):', fsErr.message);
+      console.warn('Filesystem write notice (e.g. read-only serverless):', fsErr.message);
     }
 
     const newMaterial = {
@@ -50,10 +64,6 @@ export async function POST(req: Request) {
       material: newMaterial,
     });
   } catch (error: any) {
-    console.error('PDF upload error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to save PDF material' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to process PDF upload', 500);
   }
 }

@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { validateHtmlGameContent, sanitizeUploadFilename } from '@/lib/security/fileUploadSecurity';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export async function POST(req: Request) {
   try {
@@ -17,32 +19,38 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'No HTML file provided' }, { status: 400 });
     }
 
-    const lowerName = file.name.toLowerCase();
-    if (!lowerName.endsWith('.html') && !lowerName.endsWith('.htm')) {
-      return NextResponse.json({ error: 'Only .html or .htm game files are supported' }, { status: 400 });
-    }
-
-    const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
+
+    // Deep Content Verification: Prevent server-side scripting injection in uploaded games
+    const contentCheck = validateHtmlGameContent(buffer, file.name);
+    if (!contentCheck.valid) {
+      return NextResponse.json(
+        { error: contentCheck.error || 'Invalid or unverified HTML game content' },
+        { status: 400 }
+      );
+    }
+
     const base64Data = buffer.toString('base64');
     const dataUrl = `data:text/html;charset=utf-8;base64,${base64Data}`;
 
-    let savedPath = `/games/${cleanFileName}`;
-    let diskSaved = false;
+    const safeBaseName = sanitizeUploadFilename(file.name, 'html');
+    const cleanFileName = `${Date.now()}_${safeBaseName}`;
 
-    // Attempt to persist in public/games for local/traditional hosting environments
+    let savedPath = `/games/${cleanFileName}`;
+
     try {
-      const gamesDir = path.join(process.cwd(), 'public', 'games');
+      const gamesDir = path.resolve(process.cwd(), 'public', 'games');
       if (!fs.existsSync(gamesDir)) {
         fs.mkdirSync(gamesDir, { recursive: true });
       }
-      const fullPath = path.join(gamesDir, cleanFileName);
+      const fullPath = path.resolve(gamesDir, cleanFileName);
+      if (!fullPath.startsWith(gamesDir)) {
+        return NextResponse.json({ error: 'Illegal file path resolution' }, { status: 403 });
+      }
       await fs.promises.writeFile(fullPath, buffer);
-      diskSaved = true;
     } catch (fsErr: any) {
-      // In serverless environments like Vercel with read-only root filesystems, use the Data URL
-      console.warn('Filesystem write notice (e.g. Vercel serverless read-only filesystem):', fsErr.message);
+      console.warn('Filesystem write notice (e.g. read-only serverless):', fsErr.message);
       savedPath = dataUrl;
     }
 
@@ -54,25 +62,19 @@ export async function POST(req: Request) {
       title: cleanTitle,
       category,
       cefrLevel,
-      description: description.trim() || `Custom interactive game added by faculty: ${cleanTitle}`,
-      questionsCount: isNaN(questionsCount) ? 50 : questionsCount,
+      description: description.trim() || 'Custom standalone HTML5 game added by faculty.',
       xpReward: isNaN(xpReward) ? 50 : xpReward,
-      filePath: diskSaved ? `/games/${cleanFileName}` : dataUrl,
-      dataUrl,
+      questionsCount: isNaN(questionsCount) ? 50 : questionsCount,
+      filePath: savedPath,
       isCustom: true,
-      uploadedAt: new Date().toISOString(),
+      isPopular: true,
     };
 
     return NextResponse.json({
       success: true,
       game: newGame,
-      message: 'HTML Game successfully uploaded and registered into the Arcade catalog!',
     });
   } catch (error: any) {
-    console.error('HTML Game upload error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to process HTML game upload' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to process HTML game upload', 500);
   }
 }

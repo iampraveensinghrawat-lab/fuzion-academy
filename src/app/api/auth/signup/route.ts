@@ -1,31 +1,49 @@
 import { NextResponse } from 'next/server';
+import { validateSignupInput } from '@/lib/security/validator';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const { role, email, password, name } = body;
+    let body: any;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request payload' }, { status: 400 });
+    }
 
-    if (!role || !email || !password || !name) {
+    // 1. Strict Schema Input Validation
+    const validation = validateSignupInput(body);
+    if (!validation.success || !validation.data) {
       return NextResponse.json(
-        { error: 'Name, email, password, and portal role are required.' },
+        { error: 'Invalid input format', details: validation.errors },
         { status: 400 }
       );
     }
 
+    const { role, email, password, name, invitationCode } = validation.data;
+
+    // 2. Strict Privilege Escalation (BOLA) Prevention: Admin registration prohibited
     if (role === 'admin') {
       return NextResponse.json(
-        { error: 'Public administrator registration is prohibited. Only an existing super administrator can grant admin privileges.' },
+        {
+          error:
+            'Public administrator registration is prohibited. Only an existing super administrator can grant admin privileges.',
+        },
         { status: 403 }
       );
     }
 
+    // 3. Institutional Code Validation for Faculty
     if (role === 'teacher') {
       const validInvitationCodes = ['FA-TEACH-2026', 'FA-FACULTY-MASTER', 'FUZION-TEACH-VIP'];
-      const inviteCode = String(body.invitationCode || '').trim().toUpperCase();
+      const cleanCode = (invitationCode || '').toUpperCase();
 
-      if (!validInvitationCodes.includes(inviteCode)) {
+      if (!cleanCode || !validInvitationCodes.includes(cleanCode)) {
         return NextResponse.json(
-          { error: 'Invalid or expired Teacher Invitation Code. Please obtain an authorised invitation code from Fuzion Academy administration.' },
+          {
+            error:
+              'Invalid or expired Teacher Invitation Code. Please obtain an authorised invitation code from Fuzion Academy administration.',
+          },
           { status: 400 }
         );
       }
@@ -38,31 +56,20 @@ export async function POST(req: Request) {
     }
 
     if (role === 'parent') {
-      const studentCode = String(body.studentCode || '').trim().toUpperCase();
-      if (!studentCode) {
-        return NextResponse.json(
-          { error: 'Student Admission Code is required to link parent account.' },
-          { status: 400 }
-        );
-      }
-
       return NextResponse.json({
         success: true,
         status: 'active',
-        message: `Parent registered and linked to student ${studentCode}!`,
+        message: 'Parent registered successfully!',
       });
     }
 
-    // Default Student
+    // 4. Default Student Registration
     return NextResponse.json({
       success: true,
       status: 'active',
       message: 'Student registration completed successfully! Welcome to Fuzion Academy.',
     });
   } catch (error: any) {
-    return NextResponse.json(
-      { error: error.message || 'Registration processing error' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Registration processing failed', 500);
   }
 }

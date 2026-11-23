@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export const dynamic = 'force-dynamic';
 
@@ -112,7 +113,6 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (error: any) {
-    console.error('[PDF API Error]', error);
-    return new NextResponse(error.message || 'Error serving PDF', { status: 500 });
+    return safeErrorResponse(error, 'Error serving PDF document', 500);
   }
 }

@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { validateGameInput } from '@/lib/security/validator';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
+import { validateHtmlGameContent, sanitizeUploadFilename } from '@/lib/security/fileUploadSecurity';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,8 +33,7 @@ export async function GET() {
 
     return NextResponse.json({ games: mappedGames });
   } catch (err: any) {
-    console.error('Games fetch error:', err);
-    return NextResponse.json({ games: [] });
+    return safeErrorResponse(err, 'Failed to fetch games catalog', 500);
   }
 }
 
@@ -39,28 +41,32 @@ export async function POST(req: NextRequest) {
   try {
     const contentType = req.headers.get('content-type') || '';
 
-    // A. Direct JSON Metadata Registration (Used when client uploads directly to Supabase Storage, bypassing Vercel 4.5MB limit)
+    // A. Direct JSON Metadata Registration
     if (contentType.includes('application/json')) {
       const body = await req.json();
-      const { title, category, cefrLevel, description, questionsCount, xpReward, fileUrl } = body;
-
-      if (!fileUrl) {
-        return NextResponse.json({ error: 'File URL is required' }, { status: 400 });
+      const validation = validateGameInput(body, false);
+      if (!validation.success || !validation.data) {
+        return NextResponse.json(
+          { error: 'Invalid input schema', details: validation.errors },
+          { status: 400 }
+        );
       }
+
+      const { title, category, cefrLevel, description, questionsCount, xpReward, fileUrl } =
+        validation.data;
 
       const timestamp = Date.now();
       const gameId = `game-${timestamp}`;
-      const cleanTitle = (title || '').trim() || 'Custom ESL Game';
 
       const { error: dbError } = await supabaseServer.from('games').insert([
         {
           id: gameId,
-          title: cleanTitle,
-          category: category || 'Speaking',
-          cefr_level: cefrLevel || 'B1 Intermediate',
-          description: description?.trim() || `Custom interactive game added by faculty: ${cleanTitle}`,
-          questions_count: parseInt(questionsCount, 10) || 50,
-          xp_reward: parseInt(xpReward, 10) || 50,
+          title,
+          category,
+          cefr_level: cefrLevel,
+          description: description || `Custom interactive game added by faculty: ${title}`,
+          questions_count: questionsCount,
+          xp_reward: xpReward,
           file_url: fileUrl,
           is_custom: true,
         },
@@ -72,12 +78,12 @@ export async function POST(req: NextRequest) {
 
       const newGame = {
         id: gameId,
-        title: cleanTitle,
-        category: category || 'Speaking',
-        cefrLevel: cefrLevel || 'B1 Intermediate',
-        description: description?.trim() || `Custom interactive game added by faculty: ${cleanTitle}`,
-        questionsCount: parseInt(questionsCount, 10) || 50,
-        xpReward: parseInt(xpReward, 10) || 50,
+        title,
+        category,
+        cefrLevel,
+        description: description || `Custom interactive game added by faculty: ${title}`,
+        questionsCount,
+        xpReward,
         filePath: fileUrl,
         isCustom: true,
         isPopular: true,
@@ -104,16 +110,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No HTML file provided' }, { status: 400 });
     }
 
-    const lower = file.name.toLowerCase();
-    if (!lower.endsWith('.html') && !lower.endsWith('.htm')) {
-      return NextResponse.json({ error: 'Only .html or .htm files are supported' }, { status: 400 });
+    const bytes = await file.arrayBuffer();
+    const buffer = Buffer.from(bytes);
+
+    // Deep HTML Content validation to prevent server injection
+    const contentCheck = validateHtmlGameContent(buffer, file.name);
+    if (!contentCheck.valid) {
+      return NextResponse.json({ error: contentCheck.error }, { status: 400 });
     }
 
     const timestamp = Date.now();
-    const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storagePath = `${timestamp}_${cleanName}`;
-    const bytes = await file.arrayBuffer();
-    const buffer = Buffer.from(bytes);
+    const safeBase = sanitizeUploadFilename(file.name, 'html');
+    const storagePath = `${timestamp}_${safeBase}`;
 
     // 1. Upload file to Supabase Cloud Storage (bucket: 'games')
     const { error: uploadError } = await supabaseServer.storage
@@ -125,10 +133,7 @@ export async function POST(req: NextRequest) {
 
     if (uploadError) {
       console.error('Supabase Storage upload error:', uploadError);
-      return NextResponse.json(
-        { error: `Cloud storage upload failed: ${uploadError.message}. Ensure the 'games' bucket is created in Supabase.` },
-        { status: 500 }
-      );
+      return safeErrorResponse(uploadError, 'Cloud storage upload failed', 500);
     }
 
     // 2. Get permanent public HTTPS URL
@@ -178,36 +183,38 @@ export async function POST(req: NextRequest) {
       message: 'HTML Game successfully uploaded to cloud storage and registered across all devices!',
     });
   } catch (error: any) {
-    console.error('HTML Game upload error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to process HTML game upload' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to process HTML game upload', 500);
   }
 }
 
 export async function PUT(req: NextRequest) {
   try {
     const body = await req.json();
-    const { id, title, category, cefrLevel, description, questionsCount, xpReward, fileUrl } = body;
-
-    if (!id) {
-      return NextResponse.json({ error: 'Game ID is required' }, { status: 400 });
+    const validation = validateGameInput(body, true);
+    if (!validation.success || !validation.data) {
+      return NextResponse.json(
+        { error: 'Invalid input schema', details: validation.errors },
+        { status: 400 }
+      );
     }
 
-    const updates: any = {};
-    if (title) updates.title = title.trim();
-    if (category) updates.category = category;
-    if (cefrLevel) updates.cefr_level = cefrLevel;
-    if (description !== undefined) updates.description = description.trim();
-    if (questionsCount !== undefined) updates.questions_count = parseInt(questionsCount, 10);
-    if (xpReward !== undefined) updates.xp_reward = parseInt(xpReward, 10);
-    if (fileUrl) updates.file_url = fileUrl;
+    const { id, title, category, cefrLevel, description, questionsCount, xpReward, fileUrl } =
+      validation.data;
+
+    const updates: any = {
+      title,
+      category,
+      cefr_level: cefrLevel,
+      description,
+      questions_count: questionsCount,
+      xp_reward: xpReward,
+      file_url: fileUrl,
+    };
 
     const { data, error } = await supabaseServer
       .from('games')
       .update(updates)
-      .eq('id', id)
+      .eq('id', id!)
       .select()
       .maybeSingle();
 
@@ -221,8 +228,8 @@ export async function PUT(req: NextRequest) {
       category: category || data?.category || 'Speaking',
       cefrLevel: cefrLevel || data?.cefr_level || 'B1 Intermediate',
       description: description !== undefined ? description : data?.description,
-      questionsCount: questionsCount !== undefined ? parseInt(questionsCount, 10) : (data?.questions_count || 50),
-      xpReward: xpReward !== undefined ? parseInt(xpReward, 10) : (data?.xp_reward || 50),
+      questionsCount,
+      xpReward,
       filePath: fileUrl || data?.file_url,
       isCustom: true,
       isPopular: true,
@@ -234,8 +241,7 @@ export async function PUT(req: NextRequest) {
       message: 'Activity / Game updated successfully!',
     });
   } catch (err: any) {
-    console.error('Update game error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to update game' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to update game', 500);
   }
 }
 
@@ -244,17 +250,17 @@ export async function DELETE(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
 
-    if (!id) {
-      return NextResponse.json({ error: 'Game ID required' }, { status: 400 });
+    if (!id || typeof id !== 'string' || id.length > 100) {
+      return NextResponse.json({ error: 'Valid Game ID required' }, { status: 400 });
     }
 
     const { error } = await supabaseServer.from('games').delete().eq('id', id);
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return safeErrorResponse(error, 'Failed to remove game from cloud catalog', 500);
     }
 
     return NextResponse.json({ success: true, message: 'Game removed from cloud catalog' });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to remove game', 500);
   }
 }

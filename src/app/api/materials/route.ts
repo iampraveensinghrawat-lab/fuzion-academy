@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { validateMaterialInput } from '@/lib/security/validator';
+import { safeErrorResponse } from '@/lib/security/errorHandler';
+import { validatePdfContent, sanitizeUploadFilename } from '@/lib/security/fileUploadSecurity';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,8 +31,7 @@ export async function GET() {
 
     return NextResponse.json({ materials: mapped });
   } catch (err: any) {
-    console.error('Materials fetch error:', err);
-    return NextResponse.json({ materials: [] });
+    return safeErrorResponse(err, 'Failed to fetch study materials', 500);
   }
 }
 
@@ -37,29 +39,30 @@ export async function POST(req: NextRequest) {
   try {
     const contentType = req.headers.get('content-type') || '';
 
-    // A. Direct JSON Metadata Registration (Used when client uploads directly to Supabase Storage, bypassing Vercel 4.5MB limit)
+    // A. Direct JSON Metadata Registration
     if (contentType.includes('application/json')) {
       const body = await req.json();
-      const { title, fileName, fileUrl, level, category, description } = body;
-
-      if (!fileUrl) {
-        return NextResponse.json({ error: 'File URL is required' }, { status: 400 });
+      const validation = validateMaterialInput(body, false);
+      if (!validation.success || !validation.data) {
+        return NextResponse.json(
+          { error: 'Invalid input schema', details: validation.errors },
+          { status: 400 }
+        );
       }
 
+      const { title, fileName, fileUrl, level, category, description } = validation.data;
       const timestamp = Date.now();
       const materialId = `mat-upload-${timestamp}`;
-      const cleanTitle = (title || '').trim() || (fileName || 'study_material.pdf').replace(/\.[^/.]+$/, '');
-      const cleanFileName = (fileName || `${cleanTitle}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_');
 
       const { error: dbError } = await supabaseServer.from('study_materials').insert([
         {
           id: materialId,
-          title: cleanTitle,
-          file_name: cleanFileName,
+          title,
+          file_name: fileName,
           file_url: fileUrl,
-          category: category || 'Speaking & Discussion',
-          cefr_level: level || 'A1-A2',
-          description: description?.trim() || `Uploaded by faculty on ${new Date().toLocaleDateString()}`,
+          category,
+          cefr_level: level,
+          description: description || `Uploaded by faculty on ${new Date().toLocaleDateString()}`,
         },
       ]);
 
@@ -69,12 +72,12 @@ export async function POST(req: NextRequest) {
 
       const newMaterial = {
         id: materialId,
-        title: cleanTitle,
-        fileName: cleanFileName,
+        title,
+        fileName,
         filePath: fileUrl,
-        level: level || 'A1-A2',
-        category: category || 'Speaking & Discussion',
-        description: description?.trim() || `Uploaded by faculty on ${new Date().toLocaleDateString()}`,
+        level,
+        category,
+        description: description || `Uploaded by faculty on ${new Date().toLocaleDateString()}`,
         isCustom: true,
       };
 
@@ -97,17 +100,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No PDF file provided' }, { status: 400 });
     }
 
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      return NextResponse.json({ error: 'Only PDF files are supported' }, { status: 400 });
-    }
-
-    const timestamp = Date.now();
-    const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storagePath = `${timestamp}_${cleanName}`;
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
 
-    // 1. Upload to Supabase Cloud Storage (bucket: 'study-materials')
+    // Magic byte content validation
+    const contentCheck = validatePdfContent(buffer, file.name);
+    if (!contentCheck.valid) {
+      return NextResponse.json({ error: contentCheck.error }, { status: 400 });
+    }
+
+    const timestamp = Date.now();
+    const cleanName = `${timestamp}_${sanitizeUploadFilename(file.name, 'pdf')}`;
+    const storagePath = cleanName;
+
+    // 1. Upload to Supabase Cloud Storage
     const { error: uploadError } = await supabaseServer.storage
       .from('study-materials')
       .upload(storagePath, buffer, {
@@ -116,11 +122,8 @@ export async function POST(req: NextRequest) {
       });
 
     if (uploadError) {
-      console.error('Supabase PDF upload error:', uploadError);
-      return NextResponse.json(
-        { error: `Cloud storage upload failed: ${uploadError.message}. Ensure the 'study-materials' bucket is created in Supabase.` },
-        { status: 500 }
-      );
+      console.error('Supabase Storage upload error:', uploadError);
+      return safeErrorResponse(uploadError, 'Cloud storage upload failed', 500);
     }
 
     // 2. Get permanent public HTTPS URL
@@ -166,35 +169,36 @@ export async function POST(req: NextRequest) {
       message: 'PDF successfully uploaded to cloud storage and accessible across all devices!',
     });
   } catch (error: any) {
-    console.error('PDF upload error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to save PDF material' },
-      { status: 500 }
-    );
+    return safeErrorResponse(error, 'Failed to save PDF material', 500);
   }
 }
 
 export async function PUT(req: NextRequest) {
   try {
     const body = await req.json();
-    const { id, title, fileName, fileUrl, level, category, description } = body;
-
-    if (!id) {
-      return NextResponse.json({ error: 'Material ID is required' }, { status: 400 });
+    const validation = validateMaterialInput(body, true);
+    if (!validation.success || !validation.data) {
+      return NextResponse.json(
+        { error: 'Invalid input schema', details: validation.errors },
+        { status: 400 }
+      );
     }
 
-    const updates: any = {};
-    if (title) updates.title = title.trim();
-    if (fileName) updates.file_name = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-    if (fileUrl) updates.file_url = fileUrl;
-    if (level) updates.cefr_level = level;
-    if (category) updates.category = category;
-    if (description !== undefined) updates.description = description.trim();
+    const { id, title, fileName, fileUrl, level, category, description } = validation.data;
+
+    const updates: any = {
+      title,
+      file_name: fileName,
+      file_url: fileUrl,
+      cefr_level: level,
+      category,
+      description,
+    };
 
     const { data, error } = await supabaseServer
       .from('study_materials')
       .update(updates)
-      .eq('id', id)
+      .eq('id', id!)
       .select()
       .maybeSingle();
 
@@ -219,8 +223,7 @@ export async function PUT(req: NextRequest) {
       message: 'PDF Study Material updated successfully!',
     });
   } catch (err: any) {
-    console.error('Update material error:', err);
-    return NextResponse.json({ error: err.message || 'Failed to update material' }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to update study material', 500);
   }
 }
 
@@ -229,17 +232,17 @@ export async function DELETE(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
 
-    if (!id) {
-      return NextResponse.json({ error: 'Material ID required' }, { status: 400 });
+    if (!id || typeof id !== 'string' || id.length > 100) {
+      return NextResponse.json({ error: 'Valid Material ID required' }, { status: 400 });
     }
 
     const { error } = await supabaseServer.from('study_materials').delete().eq('id', id);
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return safeErrorResponse(error, 'Failed to remove material from cloud catalog', 500);
     }
 
     return NextResponse.json({ success: true, message: 'Material removed from cloud catalog' });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return safeErrorResponse(err, 'Failed to remove material', 500);
   }
 }
