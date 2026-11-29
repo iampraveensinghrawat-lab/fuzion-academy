@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { useAppStore } from '@/lib/store';
+import { useAuthStore } from '@/lib/authStore';
 import {
   Award,
   Download,
@@ -22,10 +23,21 @@ export default function ProfileCertificatesTab() {
     studentAttendance,
     setCertificateModalOpen,
   } = useAppStore();
+  const { currentUser } = useAuthStore();
+
+  const displayName = currentUser?.name || studentName;
+  const displayBatch = currentUser?.batch || studentBatch;
+  const initials = displayName
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => w[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
 
   const [isEditingContact, setIsEditingContact] = useState(false);
-  const [phone, setPhone] = useState('+91 95827 74387');
-  const [email, setEmail] = useState('rahul.sharma@fuzionacademy.com');
+  const [phone, setPhone] = useState(currentUser?.mobile || '+91 95827 74387');
+  const [email, setEmail] = useState(currentUser?.email || 'rahul.sharma@fuzionacademy.com');
 
   return (
     <div className="space-y-6 animate-fade-in pb-16">
@@ -35,14 +47,14 @@ export default function ProfileCertificatesTab() {
         <div className="lg:col-span-5 bg-white rounded-3xl p-6 sm:p-8 border border-indigo-100 shadow-sm text-center">
           {/* Avatar Icon */}
           <div className="w-24 h-24 rounded-3xl bg-[#6356e8] text-white text-3xl font-black flex items-center justify-center mx-auto shadow-lg mb-4">
-            RS
+            {initials || 'FA'}
           </div>
 
           <h2 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">
-            {studentName}
+            {displayName}
           </h2>
           <p className="text-xs font-semibold text-indigo-600 mt-1">
-            Batch: {studentBatch} (Sector-11, Ghaziabad)
+            Batch: {displayBatch} (Sector-11, Ghaziabad)
           </p>
 
           <div className="w-full h-px bg-gray-100 my-6" />

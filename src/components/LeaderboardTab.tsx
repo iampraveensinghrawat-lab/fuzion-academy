@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useAppStore } from '@/lib/store';
+import { useAuthStore } from '@/lib/authStore';
 import {
   Trophy,
   Medal,
@@ -15,6 +16,8 @@ import {
 
 export default function LeaderboardTab() {
   const { students, studentName } = useAppStore();
+  const { currentUser } = useAuthStore();
+  const activeName = currentUser?.name || studentName;
 
   const sortedStudents = [...students].sort((a, b) => b.xp - a.xp);
 
@@ -54,7 +57,7 @@ export default function LeaderboardTab() {
             <div
               key={std.id}
               className={`p-6 rounded-3xl bg-white border-2 shadow-sm flex flex-col items-center text-center relative overflow-hidden ${
-                std.name === studentName ? 'border-indigo-600 ring-2 ring-indigo-200' : 'border-indigo-100'
+                std.name === activeName ? 'border-indigo-600 ring-2 ring-indigo-200' : 'border-indigo-100'
               }`}
             >
               <span className="text-xs font-extrabold uppercase px-3 py-1 rounded-full bg-gradient-to-r text-white mb-3 shadow-sm bg-indigo-600">
@@ -104,7 +107,7 @@ export default function LeaderboardTab() {
             </thead>
             <tbody className="divide-y divide-gray-100 font-medium">
               {sortedStudents.map((std, index) => {
-                const isCurrent = std.name === studentName;
+                const isCurrent = std.name === activeName;
                 return (
                   <tr
                     key={std.id}

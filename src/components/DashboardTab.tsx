@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '@/lib/store';
+import { useAuthStore } from '@/lib/authStore';
 import {
   Flame,
   Award,
@@ -35,6 +36,15 @@ export default function DashboardTab() {
     toggleHomework,
     speakingHistory,
   } = useAppStore();
+  const { currentUser } = useAuthStore();
+
+  const displayName = currentUser?.name || studentName;
+  const displayLevel = currentUser?.level ?? studentLevel;
+  const displayBatch = currentUser?.batch || studentBatch;
+  const displayCefr = currentUser?.cefrLevel || studentCefr;
+  const displayXp = currentUser?.xp ?? studentXp;
+  const displayStreak = currentUser?.streak ?? studentStreak;
+  const displayAttendance = currentUser?.attendanceRate ?? studentAttendance;
 
   const [liveQuizzes, setLiveQuizzes] = useState<any[]>([]);
 
@@ -45,13 +55,13 @@ export default function DashboardTab() {
         if (data.quizzes && Array.isArray(data.quizzes)) {
           // Filter quizzes for student's batch or 'All Batches'
           const relevant = data.quizzes.filter(
-            (q: any) => q.batch === 'All Batches' || q.batch === studentBatch
+            (q: any) => q.batch === 'All Batches' || q.batch === displayBatch
           );
           setLiveQuizzes(relevant);
         }
       })
       .catch((err) => console.warn('Quizzes fetch notice:', err));
-  }, [studentBatch]);
+  }, [displayBatch]);
 
   const featuredGames = GAMES_CATALOG.filter((g) => g.isPopular).slice(0, 4);
 
@@ -66,7 +76,7 @@ export default function DashboardTab() {
               <span>English Fluency &amp; Soft Skills Track</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-              Welcome back, {studentName}! 👋
+              Welcome back, {displayName}! 👋
             </h1>
             <p className="text-sm text-indigo-100 leading-relaxed">
               Continue your daily streak! Practice with AI Speaking Studio or test your tense reflexes in our 100+ Games Arcade.
@@ -75,12 +85,18 @@ export default function DashboardTab() {
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <div className="flex items-center gap-1.5 bg-black/20 px-3 py-1.5 rounded-xl border border-white/10 text-xs">
                 <span className="text-indigo-200">Current Level:</span>
-                <span className="font-bold text-white">{studentCefr}</span>
+                <span className="font-bold text-white">{displayCefr}</span>
               </div>
               <div className="flex items-center gap-1.5 bg-black/20 px-3 py-1.5 rounded-xl border border-white/10 text-xs">
                 <span className="text-indigo-200">Batch:</span>
-                <span className="font-bold text-yellow-300">{studentBatch}</span>
+                <span className="font-bold text-yellow-300">{displayBatch}</span>
               </div>
+              {currentUser?.studentCode && (
+                <div className="flex items-center gap-1.5 bg-black/20 px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+                  <span className="text-indigo-200">ID:</span>
+                  <span className="font-bold text-emerald-300">{currentUser.studentCode}</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -90,7 +106,7 @@ export default function DashboardTab() {
               <div className="flex items-center justify-center text-amber-400 mb-1">
                 <Flame className="w-6 h-6 animate-pulse" />
               </div>
-              <div className="text-2xl font-black">{studentStreak} Days</div>
+              <div className="text-2xl font-black">{displayStreak} Days</div>
               <div className="text-[11px] text-indigo-200 uppercase font-semibold">Active Streak</div>
             </div>
 
@@ -98,15 +114,15 @@ export default function DashboardTab() {
               <div className="flex items-center justify-center text-pink-400 mb-1">
                 <Award className="w-6 h-6" />
               </div>
-              <div className="text-2xl font-black text-pink-300">{studentXp} XP</div>
-              <div className="text-[11px] text-indigo-200 uppercase font-semibold">Level {studentLevel} Rank</div>
+              <div className="text-2xl font-black text-pink-300">{displayXp} XP</div>
+              <div className="text-[11px] text-indigo-200 uppercase font-semibold">Level {displayLevel} Rank</div>
             </div>
 
             <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-4 text-center">
               <div className="flex items-center justify-center text-emerald-400 mb-1">
                 <CalendarCheck className="w-6 h-6" />
               </div>
-              <div className="text-2xl font-black text-emerald-300">{studentAttendance}%</div>
+              <div className="text-2xl font-black text-emerald-300">{displayAttendance}%</div>
               <div className="text-[11px] text-indigo-200 uppercase font-semibold">Class Attendance</div>
             </div>
 

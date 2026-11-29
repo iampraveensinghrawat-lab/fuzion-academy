@@ -2,10 +2,15 @@
 
 import React from 'react';
 import { useAppStore } from '@/lib/store';
+import { useAuthStore } from '@/lib/authStore';
 import { X, Printer, Award, CheckCircle } from 'lucide-react';
 
 export default function CertificateModal() {
   const { certificateModalOpen, setCertificateModalOpen, studentName, studentCefr } = useAppStore();
+  const { currentUser } = useAuthStore();
+
+  const displayName = currentUser?.name || studentName;
+  const displayCefr = currentUser?.cefrLevel || studentCefr;
 
   if (!certificateModalOpen) return null;
 
@@ -62,7 +67,7 @@ export default function CertificateModal() {
             </p>
 
             <h2 className="text-2xl sm:text-4xl font-bold text-gray-900 my-3 font-serif underline decoration-pink-500/50 decoration-wavy">
-              {studentName}
+              {displayName}
             </h2>
 
             <p className="text-xs sm:text-sm text-gray-700 max-w-xl mx-auto leading-relaxed">
@@ -71,7 +76,7 @@ export default function CertificateModal() {
                 Spoken English, Fluency &amp; Professional Soft Skills
               </span>{' '}
               achieving proficiency standard{' '}
-              <span className="font-bold text-indigo-700">({studentCefr})</span> with{' '}
+              <span className="font-bold text-indigo-700">({displayCefr})</span> with{' '}
               <span className="font-semibold text-emerald-600">Grade: Distinction</span>.
             </p>
 
