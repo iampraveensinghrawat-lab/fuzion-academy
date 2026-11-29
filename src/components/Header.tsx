@@ -5,11 +5,11 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useAppStore, UserRole } from '@/lib/store';
 import { useAuthStore } from '@/lib/authStore';
+import NotificationBell from '@/components/NotificationBell';
 import {
   MapPin,
   Phone,
   Moon,
-  Bell,
   LayoutDashboard,
   Gamepad2,
   Mic,
@@ -151,14 +151,7 @@ export default function Header() {
           )}
 
           {/* Notification Bell */}
-          <div className="relative ml-1">
-            <button className="p-2 rounded-xl bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition-colors">
-              <Bell className="w-4 h-4" />
-              <span className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center ring-2 ring-white">
-                3
-              </span>
-            </button>
-          </div>
+          <NotificationBell />
         </div>
       </div>
 

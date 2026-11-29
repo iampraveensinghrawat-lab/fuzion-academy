@@ -5,6 +5,16 @@ import { GameItem } from '@/lib/gamesData';
 
 export type UserRole = 'student' | 'teacher' | 'parent' | 'admin';
 
+export interface NotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  mode: 'online' | 'offline' | 'hybrid';
+  timing?: string;
+  createdAt: string;
+  read: boolean;
+}
+
 export interface StudentRecord {
   id: string;
   name: string;
@@ -100,6 +110,13 @@ export interface AppState {
   // Homework Management
   addHomework: (hw: { title: string; batch: string; dueDate: string }) => void;
   toggleHomework: (id: string) => void;
+
+  // Notifications & Batch Updates
+  notifications: NotificationItem[];
+  addNotification: (item: Omit<NotificationItem, 'id' | 'createdAt' | 'read'>) => void;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  deleteNotification: (id: string) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -222,6 +239,36 @@ export const useAppStore = create<AppState>()(
         { id: 'hw-3', title: 'Read PDF: B1-B2 The Great Debate (Pages 1-4)', batch: 'B1-Evening', dueDate: 'Nov 9, 2026', completed: false },
       ],
 
+      notifications: [
+        {
+          id: 'notif-online-1',
+          title: 'New Online Spoken English & IELTS Batch (B1–B2)',
+          message: 'Live interactive online classes starting Monday. Includes daily speaking drills, AI evaluation & 100+ games access.',
+          mode: 'online',
+          timing: 'Mon–Fri • 7:00 PM – 8:00 PM IST',
+          createdAt: 'Today',
+          read: false,
+        },
+        {
+          id: 'notif-offline-1',
+          title: 'New Offline Classroom Batch — Pratap Vihar',
+          message: 'Admissions open for Morning & Evening classroom batches at Sector-11, Pratap Vihar, Ghaziabad. Limited 12 seats.',
+          mode: 'offline',
+          timing: '10:00 AM & 5:30 PM • Ghaziabad Center',
+          createdAt: 'Today',
+          read: false,
+        },
+        {
+          id: 'notif-hybrid-1',
+          title: 'Weekend Fluency & Group Discussion Club',
+          message: 'Special roleplay, debate & interview prep workshop available both in-center (Offline) and via Zoom (Online).',
+          mode: 'hybrid',
+          timing: 'Saturday • 11:00 AM IST',
+          createdAt: 'Yesterday',
+          read: false,
+        },
+      ],
+
       setRole: (role) => set({
         currentRole: role,
         activeTab: role === 'teacher' ? 'faculty' : 'dashboard'
@@ -306,6 +353,32 @@ export const useAppStore = create<AppState>()(
 
       updateGame: (id, updated) => set((state) => ({
         customGames: (state.customGames || []).map((g) => g.id === id ? { ...g, ...updated } : g),
+      })),
+
+      addNotification: (item) => set((state) => ({
+        notifications: [
+          {
+            ...item,
+            id: `notif-${Date.now()}`,
+            createdAt: 'Just now',
+            read: false,
+          },
+          ...(state.notifications || []),
+        ],
+      })),
+
+      markNotificationRead: (id) => set((state) => ({
+        notifications: (state.notifications || []).map((n) =>
+          n.id === id ? { ...n, read: true } : n
+        ),
+      })),
+
+      markAllNotificationsRead: () => set((state) => ({
+        notifications: (state.notifications || []).map((n) => ({ ...n, read: true })),
+      })),
+
+      deleteNotification: (id) => set((state) => ({
+        notifications: (state.notifications || []).filter((n) => n.id !== id),
       })),
     }),
     {
