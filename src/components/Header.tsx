@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useAppStore, UserRole } from '@/lib/store';
@@ -10,6 +10,7 @@ import {
   MapPin,
   Phone,
   Moon,
+  Sun,
   LayoutDashboard,
   Gamepad2,
   Mic,
@@ -31,8 +32,16 @@ export default function Header() {
     studentName,
     studentLevel,
     studentBatch,
+    theme,
+    toggleTheme,
   } = useAppStore();
   const { currentUser, logout } = useAuthStore();
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+    }
+  }, [theme]);
 
   const portalUrl = currentUser
     ? currentUser.role === 'admin'
@@ -71,10 +80,17 @@ export default function Header() {
             </a>
           </div>
           <button
-            className="p-1 rounded-full hover:bg-white/10 transition-colors text-indigo-200"
-            title="Toggle Theme"
+            type="button"
+            onClick={toggleTheme}
+            className="p-1.5 rounded-full hover:bg-white/15 transition-colors text-indigo-200 hover:text-white"
+            title={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+            aria-label={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
           >
-            <Moon className="w-3.5 h-3.5" />
+            {theme === 'dark' ? (
+              <Sun className="w-3.5 h-3.5 text-amber-300" />
+            ) : (
+              <Moon className="w-3.5 h-3.5" />
+            )}
           </button>
         </div>
       </div>

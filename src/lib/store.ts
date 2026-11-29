@@ -56,6 +56,9 @@ export interface SpeakingAssessmentRecord {
 export interface AppState {
   currentRole: UserRole;
   activeTab: 'dashboard' | 'games' | 'speaking' | 'leaderboard' | 'profile' | 'materials' | 'faculty';
+  theme: 'light' | 'dark';
+  toggleTheme: () => void;
+  setTheme: (theme: 'light' | 'dark') => void;
   
   // Student Profile Info
   studentName: string;
@@ -124,6 +127,9 @@ export const useAppStore = create<AppState>()(
     (set, get) => ({
       currentRole: 'student',
       activeTab: 'dashboard',
+      theme: 'light',
+      toggleTheme: () => set((state) => ({ theme: state.theme === 'dark' ? 'light' : 'dark' })),
+      setTheme: (theme) => set({ theme }),
 
       // Rahul Sharma (From the screenshot)
       studentName: 'Rahul Sharma',
