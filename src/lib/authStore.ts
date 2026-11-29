@@ -91,6 +91,7 @@ export interface AuthState {
   requestPasswordReset: (email: string) => { success: boolean; message: string; token?: string };
   resetPassword: (token: string, newPassword: string) => { success: boolean; message: string };
   linkChildToParent: (parentId: string, studentCode: string) => { success: boolean; message: string };
+  removeStudentAccount: (id: string, email?: string) => void;
 }
 
 // Initial Bootstrap Seed Accounts (Production Ready with realistic credentials)
@@ -289,7 +290,7 @@ export const useAuthStore = create<AuthState>()(
 
         // Check duplicate
         if (accounts.some((a) => a.email.toLowerCase() === emailLower)) {
-          return { success: false, message: 'An account with this email address already exists.' };
+          return { success: false, message: 'This email is already registered. Please log in instead.' };
         }
 
         const newStudentCode = `FA-STU-${Math.floor(100 + Math.random() * 900)}`;
@@ -586,6 +587,17 @@ export const useAuthStore = create<AuthState>()(
         set({ accounts: updated, auditLogs: [log, ...auditLogs] });
         return { success: true, message: `Successfully linked ${student.name} (${cleanCode}) to your parent account!` };
       },
+
+      removeStudentAccount: (id, email) => set((state) => {
+        const emailLower = email?.trim().toLowerCase();
+        return {
+          accounts: state.accounts.filter((a) => {
+            if (a.id === id) return false;
+            if (emailLower && a.email.toLowerCase() === emailLower) return false;
+            return true;
+          }),
+        };
+      }),
     }),
     {
       name: 'fuzion-auth-storage',

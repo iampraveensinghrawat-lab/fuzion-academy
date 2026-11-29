@@ -23,10 +23,36 @@ export interface StudentRecord {
   testMarks: string;
   xp: number;
   remarks: string;
+  status?: 'Active' | 'Pending' | 'Approved';
   avatar?: string;
   email?: string;
   phone?: string;
   cefrLevel?: string;
+}
+
+function deduplicateStudentRecords(list: StudentRecord[]): StudentRecord[] {
+  const seenEmails = new Set<string>();
+  const seenNames = new Set<string>();
+  const result: StudentRecord[] = [];
+
+  // Prioritize records with graded marks or primary IDs first
+  const sorted = [...list].sort((a, b) => {
+    const aScore = (a.testMarks && a.testMarks !== 'Pending' ? 2 : 0) + (a.id.startsWith('std-') ? 1 : 0);
+    const bScore = (b.testMarks && b.testMarks !== 'Pending' ? 2 : 0) + (b.id.startsWith('std-') ? 1 : 0);
+    return bScore - aScore;
+  });
+
+  for (const s of sorted) {
+    const emailKey = s.email?.trim().toLowerCase();
+    const nameKey = s.name?.trim().toLowerCase();
+    if (emailKey && seenEmails.has(emailKey)) continue;
+    if (nameKey && (nameKey === 'rahul sharma' || nameKey === 'priya singh') && seenNames.has(nameKey)) continue;
+
+    if (emailKey) seenEmails.add(emailKey);
+    if (nameKey) seenNames.add(nameKey);
+    result.push({ ...s, status: s.status || 'Active' });
+  }
+  return result;
 }
 
 export interface SpeakingAssessmentRecord {
@@ -117,8 +143,11 @@ export interface AppState {
       cefrLevel?: string;
       xp?: number;
       attendanceRate?: number;
-    }>
+      status?: string;
+    }>,
+    remoteDeletedKeys?: string[]
   ) => void;
+  applyRemoteStudentDeletions: (deletedKeys: string[]) => void;
   
   // Speaking Assessments
   saveSpeakingAssessment: (assessment: Omit<SpeakingAssessmentRecord, 'id' | 'date'>) => void;
@@ -170,9 +199,10 @@ export const useAppStore = create<AppState>()(
           attendance: 92,
           testMarks: '88/100',
           xp: 420,
+          status: 'Active',
           remarks: 'Outstanding fluency and vocabulary usage during roleplay drills. Needs slight focus on past continuous tenses.',
           cefrLevel: 'B1 Intermediate',
-          email: 'rahul.sharma@example.com',
+          email: 'student@fuzion.com',
           phone: '+91 98765 43210',
         },
         {
@@ -182,9 +212,10 @@ export const useAppStore = create<AppState>()(
           attendance: 96,
           testMarks: '94/100',
           xp: 680,
+          status: 'Active',
           remarks: 'Consistently top performer in grammar and sentence construction. Exceptional confidence in public speaking.',
           cefrLevel: 'B2 Upper Intermediate',
-          email: 'priya.singh@example.com',
+          email: 'priya@fuzion.com',
         },
         {
           id: 'std-3',
@@ -330,21 +361,44 @@ export const useAppStore = create<AppState>()(
         };
       }),
 
-      syncEnrolledStudents: (enrolled) => set((state) => {
-        const deleted = new Set(state.deletedStudentKeys || []);
-        const existingEmails = new Set(
-          state.students.map((s) => s.email?.toLowerCase()).filter(Boolean)
+      syncEnrolledStudents: (enrolled, remoteDeletedKeys = []) => set((state) => {
+        const mergedDeleted = new Set([
+          ...(state.deletedStudentKeys || []),
+          ...remoteDeletedKeys.map((k) => k.toLowerCase()),
+        ]);
+
+        // Clean any existing duplicates or remotely deleted records first
+        const cleanedCurrent = deduplicateStudentRecords(
+          state.students.filter((s) => {
+            const e = s.email?.trim().toLowerCase();
+            return !mergedDeleted.has(s.id.toLowerCase()) && !(e && mergedDeleted.has(e));
+          })
         );
-        const existingIds = new Set(state.students.map((s) => s.id));
+
+        const existingEmails = new Set(
+          cleanedCurrent.map((s) => s.email?.trim().toLowerCase()).filter(Boolean)
+        );
+        const existingIds = new Set(cleanedCurrent.map((s) => s.id));
+        const existingNames = new Set(cleanedCurrent.map((s) => s.name?.trim().toLowerCase()));
 
         const newRecords: StudentRecord[] = [];
         for (const u of enrolled) {
           const emailLower = u.email?.trim().toLowerCase();
-          if (deleted.has(u.id) || (emailLower && deleted.has(emailLower))) continue;
+          const nameLower = u.name?.trim().toLowerCase();
+          if (mergedDeleted.has(u.id.toLowerCase()) || (emailLower && mergedDeleted.has(emailLower))) continue;
           if (existingIds.has(u.id) || (emailLower && existingEmails.has(emailLower))) continue;
+          if ((nameLower === 'rahul sharma' || nameLower === 'priya singh') && existingNames.has(nameLower)) continue;
 
           if (emailLower) existingEmails.add(emailLower);
+          if (nameLower) existingNames.add(nameLower);
           existingIds.add(u.id);
+
+          const normalizedStatus: 'Active' | 'Pending' | 'Approved' =
+            u.status === 'pending_approval' || u.status === 'Pending'
+              ? 'Pending'
+              : u.status === 'Approved'
+              ? 'Approved'
+              : 'Active';
 
           newRecords.push({
             id: u.id,
@@ -355,14 +409,28 @@ export const useAppStore = create<AppState>()(
             attendance: u.attendanceRate ?? 100,
             testMarks: 'Pending',
             xp: u.xp ?? 200,
+            status: normalizedStatus,
             cefrLevel: u.cefrLevel || 'B1 Intermediate',
             remarks: 'Newly enrolled student. Ready for interactive speaking & grammar drills.',
           });
         }
 
-        if (newRecords.length === 0) return state;
+        const finalStudents = deduplicateStudentRecords([...cleanedCurrent, ...newRecords]);
         return {
-          students: [...state.students, ...newRecords],
+          students: finalStudents,
+          deletedStudentKeys: Array.from(mergedDeleted),
+        };
+      }),
+
+      applyRemoteStudentDeletions: (deletedKeys) => set((state) => {
+        if (!deletedKeys || deletedKeys.length === 0) return state;
+        const delSet = new Set(deletedKeys.map((k) => k.toLowerCase()));
+        return {
+          students: state.students.filter((s) => {
+            const e = s.email?.trim().toLowerCase();
+            return !delSet.has(s.id.toLowerCase()) && !(e && delSet.has(e));
+          }),
+          deletedStudentKeys: [...new Set([...(state.deletedStudentKeys || []), ...deletedKeys])],
         };
       }),
 

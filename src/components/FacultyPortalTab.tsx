@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAppStore, StudentRecord } from '@/lib/store';
 import { useAuthStore } from '@/lib/authStore';
+import { useStudentRealtimeSync } from '@/lib/useStudentRealtimeSync';
 import { supabase } from '@/lib/supabase';
 import {
   Users,
@@ -47,25 +48,10 @@ export default function FacultyPortalTab() {
     updateGame,
     openGame,
     setActiveTab,
-    syncEnrolledStudents,
   } = useAppStore();
-  const { accounts } = useAuthStore();
+  const { removeStudentAccount } = useAuthStore();
 
-  useEffect(() => {
-    const authStudents = accounts.filter((a) => a.role === 'student');
-    if (authStudents.length > 0) {
-      syncEnrolledStudents(authStudents);
-    }
-
-    fetch('/api/students')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.students && Array.isArray(data.students) && data.students.length > 0) {
-          syncEnrolledStudents(data.students);
-        }
-      })
-      .catch(() => {});
-  }, [accounts, syncEnrolledStudents]);
+  useStudentRealtimeSync();
 
   const [activeSubTab, setActiveSubTab] = useState<
     'students' | 'attendance' | 'quizzes' | 'homework' | 'uploader' | 'pdf-uploader' | 'reports'
@@ -84,6 +70,20 @@ export default function FacultyPortalTab() {
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [editMarks, setEditMarks] = useState('');
   const [editRemarks, setEditRemarks] = useState('');
+  const [editStatus, setEditStatus] = useState<'Active' | 'Pending' | 'Approved'>('Active');
+
+  const handleDeleteStudent = async (std: StudentRecord) => {
+    deleteStudent(std.id);
+    removeStudentAccount(std.id, std.email);
+    try {
+      const params = new URLSearchParams();
+      params.set('id', std.id);
+      if (std.email) params.set('email', std.email);
+      await fetch(`/api/students?${params.toString()}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn('Remote student delete notice:', err);
+    }
+  };
 
   // Quiz creator state
   const [quizTitle, setQuizTitle] = useState('');
@@ -666,12 +666,14 @@ export default function FacultyPortalTab() {
     setEditingStudentId(std.id);
     setEditMarks(std.testMarks);
     setEditRemarks(std.remarks);
+    setEditStatus(std.status || 'Active');
   };
 
   const handleSaveEdit = (id: string) => {
     updateStudent(id, {
       testMarks: editMarks,
       remarks: editRemarks,
+      status: editStatus,
     });
     setEditingStudentId(null);
   };
@@ -926,6 +928,7 @@ export default function FacultyPortalTab() {
                 <tr>
                   <th className="py-3 px-4">Student Name</th>
                   <th className="py-3 px-4">Batch</th>
+                  <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4">Attendance</th>
                   <th className="py-3 px-4">Test Marks</th>
                   <th className="py-3 px-4">XP</th>
@@ -953,6 +956,42 @@ export default function FacultyPortalTab() {
                         <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold">
                           {std.batch}
                         </span>
+                      </td>
+
+                      {/* Status */}
+                      <td className="py-3.5 px-4">
+                        {isEditing ? (
+                          <select
+                            value={editStatus}
+                            onChange={(e) => setEditStatus(e.target.value as 'Active' | 'Pending' | 'Approved')}
+                            className="p-1 border rounded text-[11px] font-semibold"
+                          >
+                            <option value="Active">Active</option>
+                            <option value="Approved">Approved</option>
+                            <option value="Pending">Pending</option>
+                          </select>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                              (std.status || 'Active') === 'Pending'
+                                ? 'bg-amber-100 text-amber-700'
+                                : (std.status || 'Active') === 'Approved'
+                                ? 'bg-blue-100 text-blue-700'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                (std.status || 'Active') === 'Pending'
+                                  ? 'bg-amber-500'
+                                  : (std.status || 'Active') === 'Approved'
+                                  ? 'bg-blue-500'
+                                  : 'bg-emerald-500'
+                              }`}
+                            />
+                            {std.status || 'Active'}
+                          </span>
+                        )}
                       </td>
 
                       {/* Attendance */}
@@ -1014,7 +1053,7 @@ export default function FacultyPortalTab() {
                           )}
 
                           <button
-                            onClick={() => deleteStudent(std.id)}
+                            onClick={() => handleDeleteStudent(std)}
                             className="px-2.5 py-1 rounded bg-[#e11d48] text-white font-bold text-[11px] hover:bg-[#be123c]"
                           >
                             Delete

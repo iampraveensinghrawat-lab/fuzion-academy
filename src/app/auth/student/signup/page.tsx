@@ -84,7 +84,32 @@ export default function StudentSignUpPage() {
 
     setIsLoading(true);
 
-    setTimeout(() => {
+    try {
+      // 1. Check & save to central database/backend first (enforces 1 Email = 1 User)
+      const apiRes = await fetch('/api/students', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'signup',
+          name: fullName.trim(),
+          email: email.trim().toLowerCase(),
+          mobile: mobile.trim(),
+          batch: batchCode || 'B1-Evening',
+          cefrLevel,
+          xp: 200,
+          attendanceRate: 100,
+          status: 'Active',
+        }),
+      });
+
+      const apiData = await apiRes.json().catch(() => ({}));
+      if (apiRes.status === 409) {
+        setIsLoading(false);
+        setErrorMessage(apiData.error || 'This email is already registered. Please log in instead.');
+        return;
+      }
+
+      // 2. Register in local authStore & sync into central appStore immediately
       const res = registerStudent({
         name: fullName,
         email,
@@ -99,13 +124,7 @@ export default function StudentSignUpPage() {
       setIsLoading(false);
 
       if (res.success && res.user) {
-        useAppStore.getState().syncEnrolledStudents([res.user]);
-        fetch('/api/students', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(res.user),
-        }).catch(() => {});
-
+        useAppStore.getState().syncEnrolledStudents([{ ...res.user, status: 'Active' }]);
         setSuccessMessage(res.message);
         setTimeout(() => {
           router.push('/student/dashboard');
@@ -113,7 +132,10 @@ export default function StudentSignUpPage() {
       } else {
         setErrorMessage(res.message);
       }
-    }, 700);
+    } catch {
+      setIsLoading(false);
+      setErrorMessage('Network error during registration. Please try again.');
+    }
   };
 
   return (

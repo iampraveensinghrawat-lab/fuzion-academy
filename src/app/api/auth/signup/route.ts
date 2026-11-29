@@ -1,6 +1,16 @@
 import { NextResponse } from 'next/server';
 import { validateSignupInput } from '@/lib/security/validator';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
+import { supabaseServer } from '@/lib/supabaseServer';
+
+const RESERVED_ACCOUNTS = [
+  'student@fuzion.com',
+  'priya@fuzion.com',
+  'teacher@fuzion.com',
+  'vikram.teacher@fuzion.com',
+  'admin@fuzion.com',
+  'parent@fuzion.com',
+];
 
 export async function POST(req: Request) {
   try {
@@ -63,10 +73,31 @@ export async function POST(req: Request) {
       });
     }
 
-    // 4. Default Student Registration
+    // 4. Default Student Registration — Enforce 1 Email = 1 User
+    const cleanEmail = email.trim().toLowerCase();
+    if (RESERVED_ACCOUNTS.includes(cleanEmail)) {
+      return NextResponse.json(
+        { error: 'This email is already registered. Please log in instead.' },
+        { status: 409 }
+      );
+    }
+
+    const { data: existingStudent } = await supabaseServer
+      .from('students')
+      .select('id')
+      .ilike('email', cleanEmail)
+      .limit(1);
+
+    if (existingStudent && existingStudent.length > 0) {
+      return NextResponse.json(
+        { error: 'This email is already registered. Please log in instead.' },
+        { status: 409 }
+      );
+    }
+
     return NextResponse.json({
       success: true,
-      status: 'active',
+      status: 'Active',
       message: 'Student registration completed successfully! Welcome to Fuzion Academy.',
     });
   } catch (error: any) {

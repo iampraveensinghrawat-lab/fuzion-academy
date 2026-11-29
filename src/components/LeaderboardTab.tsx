@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React from 'react';
 import { useAppStore } from '@/lib/store';
 import { useAuthStore } from '@/lib/authStore';
+import { useStudentRealtimeSync } from '@/lib/useStudentRealtimeSync';
 import {
   Trophy,
   Medal,
@@ -15,25 +16,11 @@ import {
 } from 'lucide-react';
 
 export default function LeaderboardTab() {
-  const { students, studentName, syncEnrolledStudents } = useAppStore();
-  const { currentUser, accounts } = useAuthStore();
+  const { students, studentName } = useAppStore();
+  const { currentUser } = useAuthStore();
   const activeName = currentUser?.name || studentName;
 
-  useEffect(() => {
-    const authStudents = accounts.filter((a) => a.role === 'student');
-    if (authStudents.length > 0) {
-      syncEnrolledStudents(authStudents);
-    }
-
-    fetch('/api/students')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.students && Array.isArray(data.students) && data.students.length > 0) {
-          syncEnrolledStudents(data.students);
-        }
-      })
-      .catch(() => {});
-  }, [accounts, syncEnrolledStudents]);
+  useStudentRealtimeSync();
 
   const sortedStudents = [...students].sort((a, b) => b.xp - a.xp);
 
