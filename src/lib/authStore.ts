@@ -619,33 +619,15 @@ export const useAuthStore = create<AuthState>()(
           ...remoteDeletedKeys.map((k) => k.toLowerCase()),
         ]);
 
-        // Filter out remotely deleted accounts
-        const cleanedAccounts: UserAccount[] = [];
+        const existingByEmail = new Map<string, UserAccount>();
+        for (const a of state.accounts) {
+          if (a.email) existingByEmail.set(a.email.trim().toLowerCase(), a);
+        }
+
+        const reconciled: UserAccount[] = [];
         const seenEmails = new Set<string>();
         const seenIds = new Set<string>();
 
-        for (const a of state.accounts) {
-          const emailLower = a.email.trim().toLowerCase();
-          if (mergedDeleted.has(a.id.toLowerCase()) || mergedDeleted.has(emailLower)) continue;
-          if (seenEmails.has(emailLower) || seenIds.has(a.id)) continue;
-
-          // Check if remote has an updated status for this account
-          const remoteMatch = remoteUsers.find(
-            (r) =>
-              (r.email && r.email.trim().toLowerCase() === emailLower) ||
-              (r.id && r.id === a.id)
-          );
-
-          seenEmails.add(emailLower);
-          seenIds.add(a.id);
-          cleanedAccounts.push(
-            remoteMatch && remoteMatch.status
-              ? { ...a, status: remoteMatch.status as AccountStatus }
-              : a
-          );
-        }
-
-        // Add any newly registered remote accounts not yet in local accounts
         for (const r of remoteUsers) {
           const emailLower = r.email?.trim().toLowerCase();
           if (!emailLower || !r.name) continue;
@@ -655,30 +637,49 @@ export const useAuthStore = create<AuthState>()(
           seenEmails.add(emailLower);
           if (r.id) seenIds.add(r.id);
 
-          cleanedAccounts.push({
-            id: r.id || `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          const existing = existingByEmail.get(emailLower);
+
+          reconciled.push({
+            id: r.id || existing?.id || `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             name: r.name,
             email: emailLower,
-            mobile: r.mobile || '',
-            role: (r.role as UserRole) || 'student',
-            status: (r.status as AccountStatus) || 'active',
-            studentCode: r.studentCode,
-            batch: r.batch,
-            cefrLevel: r.cefrLevel,
-            xp: r.xp,
-            attendanceRate: r.attendanceRate,
-            qualification: r.qualification,
-            experienceYears: r.experienceYears,
-            specialisation: r.specialisation,
-            invitationCodeUsed: r.invitationCodeUsed,
+            mobile: r.mobile ?? existing?.mobile ?? '',
+            role: (r.role as UserRole) || existing?.role || 'student',
+            status: (r.status as AccountStatus) || existing?.status || 'active',
+            studentCode: r.studentCode ?? existing?.studentCode,
+            batch: r.batch ?? existing?.batch,
+            cefrLevel: r.cefrLevel ?? existing?.cefrLevel,
+            xp: r.xp ?? existing?.xp,
+            attendanceRate: r.attendanceRate ?? existing?.attendanceRate,
+            qualification: r.qualification ?? existing?.qualification,
+            experienceYears: r.experienceYears ?? existing?.experienceYears,
+            specialisation: r.specialisation ?? existing?.specialisation,
+            invitationCodeUsed: r.invitationCodeUsed ?? existing?.invitationCodeUsed,
+            relationship: r.relationship ?? existing?.relationship,
+            linkedStudentCodes: r.linkedStudentCodes ?? existing?.linkedStudentCodes,
             createdDate:
               r.createdDate ||
+              existing?.createdDate ||
               new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
           });
         }
 
+        let nextCurrentUser = state.currentUser;
+        if (nextCurrentUser) {
+          const currEmail = nextCurrentUser.email.trim().toLowerCase();
+          if (mergedDeleted.has(nextCurrentUser.id.toLowerCase()) || mergedDeleted.has(currEmail)) {
+            nextCurrentUser = null;
+          } else {
+            const matched = reconciled.find(
+              (u) => u.email.toLowerCase() === currEmail || u.id === nextCurrentUser!.id
+            );
+            if (matched) nextCurrentUser = matched;
+          }
+        }
+
         return {
-          accounts: cleanedAccounts,
+          accounts: reconciled,
+          currentUser: nextCurrentUser,
           deletedAccountKeys: Array.from(mergedDeleted),
         };
       }),
@@ -697,6 +698,12 @@ export const useAuthStore = create<AuthState>()(
     }),
     {
       name: 'fuzion-auth-storage',
+      partialize: (state) => ({
+        currentUser: state.currentUser,
+        auditLogs: state.auditLogs,
+        resetTokens: state.resetTokens,
+        deletedAccountKeys: state.deletedAccountKeys,
+      }),
     }
   )
 );

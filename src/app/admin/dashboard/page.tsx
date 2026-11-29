@@ -51,16 +51,19 @@ export default function AdminDashboardPage() {
   const syncAllUsers = useCallback(async () => {
     setIsSyncing(true);
     try {
-      const res = await fetch('/api/users', { cache: 'no-store' });
+      const res = await fetch(`/api/users?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
       const data = await res.json();
-      const remoteUsers = Array.isArray(data.users) ? data.users : [];
+      const remoteUsers = Array.isArray(data.users) ? data.users : null;
       const deletedKeys = Array.isArray(data.deletedKeys) ? data.deletedKeys : [];
 
       if (deletedKeys.length > 0) {
         applyRemoteAccountDeletions(deletedKeys);
         applyRemoteStudentDeletions(deletedKeys);
       }
-      syncRemoteAccounts(remoteUsers, deletedKeys);
+      if (remoteUsers) {
+        syncRemoteAccounts(remoteUsers, deletedKeys);
+      }
     } catch {
       // ignore transient network errors
     } finally {
@@ -71,8 +74,12 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     syncAllUsers();
     const onFocus = () => syncAllUsers();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncAllUsers();
+    };
     window.addEventListener('focus', onFocus);
-    const interval = setInterval(syncAllUsers, 6000);
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = setInterval(syncAllUsers, 5000);
 
     let channel: any = null;
     if (supabase) {
@@ -89,6 +96,7 @@ export default function AdminDashboardPage() {
 
     return () => {
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(interval);
       if (channel && supabase) {
         supabase.removeChannel(channel);

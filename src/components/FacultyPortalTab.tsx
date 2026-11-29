@@ -63,8 +63,10 @@ export default function FacultyPortalTab() {
   // Add Student Modal / Form state
   const [isAddingStudent, setIsAddingStudent] = useState(false);
   const [newStudentName, setNewStudentName] = useState('');
+  const [newStudentEmail, setNewStudentEmail] = useState('');
   const [newStudentBatch, setNewStudentBatch] = useState('B1-Evening');
   const [newStudentRemarks, setNewStudentRemarks] = useState('');
+  const [attendanceMarked, setAttendanceMarked] = useState<Record<string, 'present' | 'absent' | 'late'>>({});
 
   // Editing state
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
@@ -643,23 +645,75 @@ export default function FacultyPortalTab() {
     return matchesBatch && matchesSearch;
   });
 
-  const handleCreateStudent = (e: React.FormEvent) => {
+  const persistStudentToServer = async (student: {
+    id: string;
+    name: string;
+    email?: string;
+    phone?: string;
+    batch: string;
+    cefrLevel?: string;
+    xp: number;
+    attendance: number;
+    testMarks: string;
+    remarks: string;
+    status?: 'Active' | 'Pending' | 'Approved';
+  }) => {
+    const slug = student.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '.') || 'student';
+    const email = student.email?.trim().toLowerCase() || `${slug}.${student.id}@student.fuzion.com`;
+    try {
+      await fetch('/api/students', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: student.id,
+          name: student.name,
+          email,
+          mobile: student.phone,
+          batch: student.batch,
+          cefrLevel: student.cefrLevel || 'B1 Intermediate',
+          xp: student.xp,
+          attendanceRate: student.attendance,
+          attendance: student.attendance,
+          testMarks: student.testMarks,
+          remarks: student.remarks,
+          status: student.status || 'Active',
+        }),
+      });
+    } catch (err) {
+      console.warn('Remote student sync notice:', err);
+    }
+  };
+
+  const handleCreateStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newStudentName.trim()) return;
 
-    addStudent({
-      name: newStudentName.trim(),
+    const id = `std-${Date.now()}`;
+    const name = newStudentName.trim();
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '.') || 'student';
+    const email = newStudentEmail.trim().toLowerCase() || `${slug}.${id}@student.fuzion.com`;
+    const remarks = newStudentRemarks.trim() || 'Enrolled in Spoken English Program.';
+
+    const newStudentData = {
+      id,
+      name,
+      email,
       batch: newStudentBatch,
       attendance: 90,
       testMarks: '85/100',
       xp: 250,
-      remarks: newStudentRemarks.trim() || 'Enrolled in Spoken English Program.',
+      remarks,
       cefrLevel: 'B1 Intermediate',
-    });
+      status: 'Active' as const,
+    };
 
+    addStudent(newStudentData);
     setNewStudentName('');
+    setNewStudentEmail('');
     setNewStudentRemarks('');
     setIsAddingStudent(false);
+
+    await persistStudentToServer(newStudentData);
   };
 
   const handleStartEdit = (std: StudentRecord) => {
@@ -669,13 +723,36 @@ export default function FacultyPortalTab() {
     setEditStatus(std.status || 'Active');
   };
 
-  const handleSaveEdit = (id: string) => {
+  const handleSaveEdit = async (id: string) => {
+    const existing = students.find((s) => s.id === id);
     updateStudent(id, {
       testMarks: editMarks,
       remarks: editRemarks,
       status: editStatus,
     });
     setEditingStudentId(null);
+
+    if (existing) {
+      await persistStudentToServer({
+        ...existing,
+        testMarks: editMarks,
+        remarks: editRemarks,
+        status: editStatus,
+      });
+    }
+  };
+
+  const handleMarkAttendance = async (std: StudentRecord, type: 'present' | 'absent' | 'late') => {
+    const delta = type === 'present' ? 1 : type === 'absent' ? -5 : -1;
+    const newAttendance = Math.max(0, Math.min(100, std.attendance + delta));
+
+    setAttendanceMarked((prev) => ({ ...prev, [std.id]: type }));
+    updateStudent(std.id, { attendance: newAttendance });
+
+    await persistStudentToServer({
+      ...std,
+      attendance: newAttendance,
+    });
   };
 
   const exportCSV = () => {
@@ -876,13 +953,20 @@ export default function FacultyPortalTab() {
               <h3 className="font-bold text-xs text-indigo-950 uppercase tracking-wider">
                 Enroll New Student
               </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <input
                   type="text"
                   placeholder="Full Name"
                   required
                   value={newStudentName}
                   onChange={(e) => setNewStudentName(e.target.value)}
+                  className="p-2.5 rounded-xl border border-indigo-200 text-xs bg-white"
+                />
+                <input
+                  type="email"
+                  placeholder="Email (optional)"
+                  value={newStudentEmail}
+                  onChange={(e) => setNewStudentEmail(e.target.value)}
                   className="p-2.5 rounded-xl border border-indigo-200 text-xs bg-white"
                 />
                 <select
@@ -1096,13 +1180,37 @@ export default function FacultyPortalTab() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <button className="px-3 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-bold hover:bg-emerald-200">
+                  <button
+                    type="button"
+                    onClick={() => handleMarkAttendance(std, 'present')}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                      attendanceMarked[std.id] === 'present'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                    }`}
+                  >
                     Present
                   </button>
-                  <button className="px-3 py-1 rounded-lg bg-red-100 text-red-800 text-xs font-bold hover:bg-red-200">
+                  <button
+                    type="button"
+                    onClick={() => handleMarkAttendance(std, 'absent')}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                      attendanceMarked[std.id] === 'absent'
+                        ? 'bg-red-600 text-white shadow-sm'
+                        : 'bg-red-100 text-red-800 hover:bg-red-200'
+                    }`}
+                  >
                     Absent
                   </button>
-                  <button className="px-3 py-1 rounded-lg bg-amber-100 text-amber-800 text-xs font-bold hover:bg-amber-200">
+                  <button
+                    type="button"
+                    onClick={() => handleMarkAttendance(std, 'late')}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                      attendanceMarked[std.id] === 'late'
+                        ? 'bg-amber-600 text-white shadow-sm'
+                        : 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                    }`}
+                  >
                     Late
                   </button>
                 </div>

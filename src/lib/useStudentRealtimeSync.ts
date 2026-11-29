@@ -2,41 +2,45 @@
 
 import { useEffect } from 'react';
 import { useAppStore } from '@/lib/store';
-import { useAuthStore } from '@/lib/authStore';
 import { supabase } from '@/lib/supabase';
 
 /**
  * Keeps student records synchronized across all devices and sessions in real time
- * via Supabase Realtime, periodic API polling, and local auth account merging.
+ * via Supabase Realtime, periodic API polling (5s), and window focus refresh.
  */
 export function useStudentRealtimeSync() {
-  const { syncEnrolledStudents, applyRemoteStudentDeletions } = useAppStore();
-  const { accounts } = useAuthStore();
+  const { reconcileStudentsFromServer, applyRemoteStudentDeletions } = useAppStore();
 
   useEffect(() => {
     const syncAll = async () => {
-      const authStudents = accounts.filter((a) => a.role === 'student');
       try {
-        const res = await fetch('/api/students', { cache: 'no-store' });
+        const res = await fetch(`/api/students?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
         const data = await res.json();
-        const remoteStudents = Array.isArray(data.students) ? data.students : [];
+        const remoteStudents = Array.isArray(data.students) ? data.students : null;
         const deletedKeys = Array.isArray(data.deletedKeys) ? data.deletedKeys : [];
 
         if (deletedKeys.length > 0) {
           applyRemoteStudentDeletions(deletedKeys);
         }
-        syncEnrolledStudents([...authStudents, ...remoteStudents], deletedKeys);
+        if (remoteStudents) {
+          reconcileStudentsFromServer(remoteStudents, deletedKeys);
+        }
       } catch {
-        syncEnrolledStudents(authStudents);
+        // Ignore transient network errors; keep current state until next poll
       }
     };
 
     syncAll();
 
-    // Refresh on window focus and every 8 seconds for near-instant cross-device sync
+    // Refresh on window focus, visibility change, and every 5 seconds for near-instant cross-device sync
     const onFocus = () => syncAll();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncAll();
+    };
     window.addEventListener('focus', onFocus);
-    const interval = setInterval(syncAll, 8000);
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = setInterval(syncAll, 5000);
 
     // Subscribe to Supabase Realtime Postgres Changes if configured
     let channel: any = null;
@@ -62,10 +66,11 @@ export function useStudentRealtimeSync() {
 
     return () => {
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(interval);
       if (channel && supabase) {
         supabase.removeChannel(channel);
       }
     };
-  }, [accounts, syncEnrolledStudents, applyRemoteStudentDeletions]);
+  }, [reconcileStudentsFromServer, applyRemoteStudentDeletions]);
 }

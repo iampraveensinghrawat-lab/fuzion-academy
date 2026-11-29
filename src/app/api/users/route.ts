@@ -2,10 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
 import {
-  memoryUsersRegistry,
-  deletedUserKeysRegistry,
-  upsertMemoryUser,
-  deleteMemoryUser,
+  getCloudRegistry,
+  upsertCloudUser,
+  patchCloudUser,
+  deleteCloudUser,
   SyncedUserRecord,
 } from '@/lib/serverSyncRegistry';
 
@@ -13,20 +13,22 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
+    const [accountsRes, studentsRes, cloud] = await Promise.all([
+      supabaseServer.from('user_accounts').select('*').order('created_at', { ascending: false }),
+      supabaseServer.from('students').select('*').order('created_at', { ascending: false }),
+      getCloudRegistry(),
+    ]);
+
+    const deletedSet = new Set(cloud.deletedKeys);
     const combined: SyncedUserRecord[] = [];
     const seenEmails = new Set<string>();
 
     // 1. Fetch from user_accounts table if present
-    const { data: accountsData } = await supabaseServer
-      .from('user_accounts')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (accountsData && Array.isArray(accountsData)) {
-      for (const a of accountsData) {
+    if (accountsRes.data && Array.isArray(accountsRes.data)) {
+      for (const a of accountsRes.data) {
         const emailLower = (a.email || '').trim().toLowerCase();
         if (!emailLower || seenEmails.has(emailLower)) continue;
-        if (deletedUserKeysRegistry.has(a.id) || deletedUserKeysRegistry.has(emailLower)) continue;
+        if (deletedSet.has(a.id) || deletedSet.has(emailLower)) continue;
         seenEmails.add(emailLower);
         combined.push({
           id: a.id,
@@ -49,17 +51,12 @@ export async function GET() {
       }
     }
 
-    // 2. Also fetch from students table to ensure all student signups appear in Admin Roster
-    const { data: studentsData } = await supabaseServer
-      .from('students')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (studentsData && Array.isArray(studentsData)) {
-      for (const s of studentsData) {
+    // 2. Fetch from students table if present
+    if (studentsRes.data && Array.isArray(studentsRes.data)) {
+      for (const s of studentsRes.data) {
         const emailLower = (s.email || '').trim().toLowerCase();
         if (!emailLower || seenEmails.has(emailLower)) continue;
-        if (deletedUserKeysRegistry.has(s.id) || deletedUserKeysRegistry.has(emailLower)) continue;
+        if (deletedSet.has(s.id) || deletedSet.has(emailLower)) continue;
         seenEmails.add(emailLower);
         combined.push({
           id: s.id,
@@ -76,11 +73,11 @@ export async function GET() {
       }
     }
 
-    // 3. Merge server memory registry
-    for (const m of memoryUsersRegistry) {
+    // 3. Merge cloud JSON registry (single source of truth when SQL tables are absent)
+    for (const m of cloud.users) {
       const emailLower = m.email.toLowerCase();
       if (seenEmails.has(emailLower)) continue;
-      if (deletedUserKeysRegistry.has(m.id) || deletedUserKeysRegistry.has(emailLower)) continue;
+      if (deletedSet.has(m.id) || deletedSet.has(emailLower)) continue;
       seenEmails.add(emailLower);
       combined.push(m);
     }
@@ -88,7 +85,7 @@ export async function GET() {
     return NextResponse.json(
       {
         users: combined,
-        deletedKeys: Array.from(deletedUserKeysRegistry),
+        deletedKeys: cloud.deletedKeys,
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );
@@ -102,58 +99,102 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 120) : '';
-    const role = body.role === 'teacher' || body.role === 'parent' || body.role === 'admin' ? body.role : 'student';
+    const role =
+      body.role === 'teacher' || body.role === 'parent' || body.role === 'admin'
+        ? body.role
+        : 'student';
+    const isSignup = body.mode === 'signup';
 
     if (!name || !email) {
       return NextResponse.json({ error: 'Name and email are required' }, { status: 400 });
     }
 
+    // Enforce 1 Email = 1 User on signup
+    if (isSignup) {
+      const cloud = await getCloudRegistry();
+      if (cloud.users.some((u) => u.email.toLowerCase() === email)) {
+        return NextResponse.json(
+          { error: 'This email is already registered. Please log in instead.' },
+          { status: 409 }
+        );
+      }
+
+      const { data: existingDb } = await supabaseServer
+        .from('user_accounts')
+        .select('id, email')
+        .ilike('email', email)
+        .limit(1);
+
+      if (existingDb && existingDb.length > 0) {
+        return NextResponse.json(
+          { error: 'This email is already registered. Please log in instead.' },
+          { status: 409 }
+        );
+      }
+    }
+
     const record: SyncedUserRecord = {
-      id: typeof body.id === 'string' ? body.id : `usr-${role.slice(0, 3)}-${Date.now()}`,
+      id:
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim()
+          : `usr-${role.slice(0, 3)}-${Date.now()}`,
       name,
       email,
       mobile: typeof body.mobile === 'string' ? body.mobile.trim().slice(0, 20) : '',
       role,
-      status: typeof body.status === 'string' ? body.status : role === 'teacher' ? 'pending_approval' : 'active',
+      status:
+        typeof body.status === 'string'
+          ? body.status
+          : role === 'teacher'
+            ? 'pending_approval'
+            : 'active',
       studentCode: body.studentCode,
       batch: body.batch || 'B1-Evening',
       cefrLevel: body.cefrLevel || 'B1 Intermediate',
+      course: body.course,
       xp: typeof body.xp === 'number' ? body.xp : 200,
       attendanceRate: typeof body.attendanceRate === 'number' ? body.attendanceRate : 100,
+      attendance: typeof body.attendance === 'number' ? body.attendance : undefined,
+      testMarks: typeof body.testMarks === 'string' ? body.testMarks : undefined,
+      remarks: typeof body.remarks === 'string' ? body.remarks : undefined,
       qualification: body.qualification,
       experienceYears: body.experienceYears,
       specialisation: body.specialisation,
       invitationCodeUsed: body.invitationCodeUsed,
+      relationship: body.relationship,
+      linkedStudentCodes: Array.isArray(body.linkedStudentCodes)
+        ? body.linkedStudentCodes
+        : undefined,
       createdDate:
         body.createdDate ||
         new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
     };
 
-    upsertMemoryUser(record);
+    const { user: saved } = await upsertCloudUser(record);
 
     await supabaseServer.from('user_accounts').upsert(
       [
         {
-          id: record.id,
-          name: record.name,
-          email: record.email,
-          mobile: record.mobile,
-          role: record.role,
-          status: record.status,
-          student_code: record.studentCode,
-          batch: record.batch,
-          cefr_level: record.cefrLevel,
-          qualification: record.qualification,
-          experience_years: record.experienceYears,
-          specialisation: record.specialisation,
-          invitation_code_used: record.invitationCodeUsed,
-          created_date: record.createdDate,
+          id: saved.id,
+          name: saved.name,
+          email: saved.email,
+          mobile: saved.mobile,
+          role: saved.role,
+          status: saved.status,
+          student_code: saved.studentCode,
+          batch: saved.batch,
+          cefr_level: saved.cefrLevel,
+          qualification: saved.qualification,
+          experience_years: saved.experienceYears,
+          specialisation: saved.specialisation,
+          invitation_code_used: saved.invitationCodeUsed,
+          created_date: saved.createdDate,
         },
       ],
       { onConflict: 'email' }
     );
 
-    return NextResponse.json({ success: true, user: record });
+    return NextResponse.json({ success: true, user: saved });
   } catch (err: any) {
     return safeErrorResponse(err, 'Failed to sync user account', 500);
   }
@@ -164,26 +205,76 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const id = typeof body.id === 'string' ? body.id.trim() : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-    const status = typeof body.status === 'string' ? body.status.trim() : '';
 
-    if ((!id && !email) || !status) {
-      return NextResponse.json({ error: 'User id/email and status are required' }, { status: 400 });
+    if (!id && !email) {
+      return NextResponse.json({ error: 'User id or email is required' }, { status: 400 });
     }
 
-    for (const u of memoryUsersRegistry) {
-      if ((id && u.id === id) || (email && u.email.toLowerCase() === email)) {
-        u.status = status;
+    const updates: Partial<SyncedUserRecord> = {};
+    if (typeof body.status === 'string' && body.status.trim()) {
+      updates.status = body.status.trim();
+    }
+    if (typeof body.name === 'string' && body.name.trim()) {
+      updates.name = body.name.trim().slice(0, 100);
+    }
+    if (typeof body.mobile === 'string') {
+      updates.mobile = body.mobile.trim().slice(0, 20);
+    }
+    if (typeof body.batch === 'string' && body.batch.trim()) {
+      updates.batch = body.batch.trim().slice(0, 50);
+    }
+    if (typeof body.cefrLevel === 'string' && body.cefrLevel.trim()) {
+      updates.cefrLevel = body.cefrLevel.trim().slice(0, 50);
+    }
+    if (typeof body.testMarks === 'string') {
+      updates.testMarks = body.testMarks.trim().slice(0, 40);
+    }
+    if (typeof body.remarks === 'string') {
+      updates.remarks = body.remarks.trim().slice(0, 500);
+    }
+    if (typeof body.xp === 'number' && Number.isFinite(body.xp)) {
+      updates.xp = body.xp;
+    }
+    if (typeof body.attendance === 'number' && Number.isFinite(body.attendance)) {
+      updates.attendance = body.attendance;
+      updates.attendanceRate = body.attendance;
+    } else if (typeof body.attendanceRate === 'number' && Number.isFinite(body.attendanceRate)) {
+      updates.attendanceRate = body.attendanceRate;
+      updates.attendance = body.attendanceRate;
+    }
+    if (typeof body.qualification === 'string') {
+      updates.qualification = body.qualification.trim();
+    }
+    if (typeof body.experienceYears === 'string') {
+      updates.experienceYears = body.experienceYears.trim();
+    }
+    if (typeof body.specialisation === 'string') {
+      updates.specialisation = body.specialisation.trim();
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json({ error: 'No valid update fields provided' }, { status: 400 });
+    }
+
+    const { user: updated } = await patchCloudUser({ id, email }, updates);
+
+    const dbUpdates: Record<string, unknown> = {};
+    if (updates.status !== undefined) dbUpdates.status = updates.status;
+    if (updates.name !== undefined) dbUpdates.name = updates.name;
+    if (updates.mobile !== undefined) dbUpdates.mobile = updates.mobile;
+    if (updates.batch !== undefined) dbUpdates.batch = updates.batch;
+    if (updates.cefrLevel !== undefined) dbUpdates.cefr_level = updates.cefrLevel;
+
+    if (Object.keys(dbUpdates).length > 0) {
+      if (id) {
+        await supabaseServer.from('user_accounts').update(dbUpdates).eq('id', id);
+      }
+      if (email) {
+        await supabaseServer.from('user_accounts').update(dbUpdates).ilike('email', email);
       }
     }
 
-    if (id) {
-      await supabaseServer.from('user_accounts').update({ status }).eq('id', id);
-    }
-    if (email) {
-      await supabaseServer.from('user_accounts').update({ status }).ilike('email', email);
-    }
-
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, user: updated ?? undefined });
   } catch (err: any) {
     return safeErrorResponse(err, 'Failed to update user status', 500);
   }
@@ -198,7 +289,7 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'User id or email is required' }, { status: 400 });
     }
 
-    deleteMemoryUser(id, email);
+    const { deletedKeys } = await deleteCloudUser({ id, email });
 
     if (id) {
       await supabaseServer.from('user_accounts').delete().eq('id', id);
@@ -211,7 +302,7 @@ export async function DELETE(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      deletedKeys: Array.from(deletedUserKeysRegistry),
+      deletedKeys,
     });
   } catch (err: any) {
     return safeErrorResponse(err, 'Failed to delete user account', 500);

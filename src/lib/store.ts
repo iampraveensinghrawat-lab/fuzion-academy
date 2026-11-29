@@ -130,19 +130,41 @@ export interface AppState {
   updateGame: (id: string, updated: Partial<GameItem>) => void;
   
   // Student Management Actions
-  addStudent: (student: Omit<StudentRecord, 'id'>) => void;
+  addStudent: (student: Omit<StudentRecord, 'id'> & { id?: string }) => void;
   updateStudent: (id: string, updates: Partial<StudentRecord>) => void;
   deleteStudent: (id: string) => void;
+  reconcileStudentsFromServer: (
+    remoteStudents: Array<{
+      id: string;
+      name: string;
+      email?: string;
+      mobile?: string;
+      phone?: string;
+      batch?: string;
+      cefrLevel?: string;
+      xp?: number;
+      attendanceRate?: number;
+      attendance?: number;
+      testMarks?: string;
+      remarks?: string;
+      status?: string;
+    }>,
+    remoteDeletedKeys?: string[]
+  ) => void;
   syncEnrolledStudents: (
     enrolled: Array<{
       id: string;
       name: string;
       email?: string;
       mobile?: string;
+      phone?: string;
       batch?: string;
       cefrLevel?: string;
       xp?: number;
       attendanceRate?: number;
+      attendance?: number;
+      testMarks?: string;
+      remarks?: string;
       status?: string;
     }>,
     remoteDeletedKeys?: string[]
@@ -342,7 +364,7 @@ export const useAppStore = create<AppState>()(
           ...state.students,
           {
             ...studentData,
-            id: `std-${Date.now()}`,
+            id: studentData.id || `std-${Date.now()}`,
           }
         ]
       })),
@@ -361,37 +383,36 @@ export const useAppStore = create<AppState>()(
         };
       }),
 
-      syncEnrolledStudents: (enrolled, remoteDeletedKeys = []) => set((state) => {
+      reconcileStudentsFromServer: (remoteStudents, remoteDeletedKeys = []) => set((state) => {
         const mergedDeleted = new Set([
-          ...(state.deletedStudentKeys || []),
+          ...(state.deletedStudentKeys || []).map((k) => k.toLowerCase()),
           ...remoteDeletedKeys.map((k) => k.toLowerCase()),
         ]);
 
-        // Clean any existing duplicates or remotely deleted records first
-        const cleanedCurrent = deduplicateStudentRecords(
-          state.students.filter((s) => {
-            const e = s.email?.trim().toLowerCase();
-            return !mergedDeleted.has(s.id.toLowerCase()) && !(e && mergedDeleted.has(e));
-          })
-        );
+        const existingById = new Map<string, StudentRecord>();
+        const existingByEmail = new Map<string, StudentRecord>();
+        for (const s of state.students) {
+          existingById.set(s.id, s);
+          if (s.email) existingByEmail.set(s.email.trim().toLowerCase(), s);
+        }
 
-        const existingEmails = new Set(
-          cleanedCurrent.map((s) => s.email?.trim().toLowerCase()).filter(Boolean)
-        );
-        const existingIds = new Set(cleanedCurrent.map((s) => s.id));
-        const existingNames = new Set(cleanedCurrent.map((s) => s.name?.trim().toLowerCase()));
+        const reconciled: StudentRecord[] = [];
+        const seenIds = new Set<string>();
+        const seenEmails = new Set<string>();
 
-        const newRecords: StudentRecord[] = [];
-        for (const u of enrolled) {
+        for (const u of remoteStudents) {
           const emailLower = u.email?.trim().toLowerCase();
-          const nameLower = u.name?.trim().toLowerCase();
-          if (mergedDeleted.has(u.id.toLowerCase()) || (emailLower && mergedDeleted.has(emailLower))) continue;
-          if (existingIds.has(u.id) || (emailLower && existingEmails.has(emailLower))) continue;
-          if ((nameLower === 'rahul sharma' || nameLower === 'priya singh') && existingNames.has(nameLower)) continue;
+          if (mergedDeleted.has(u.id.toLowerCase()) || (emailLower && mergedDeleted.has(emailLower))) {
+            continue;
+          }
+          if (seenIds.has(u.id) || (emailLower && seenEmails.has(emailLower))) {
+            continue;
+          }
 
-          if (emailLower) existingEmails.add(emailLower);
-          if (nameLower) existingNames.add(nameLower);
-          existingIds.add(u.id);
+          seenIds.add(u.id);
+          if (emailLower) seenEmails.add(emailLower);
+
+          const existing = existingById.get(u.id) || (emailLower ? existingByEmail.get(emailLower) : undefined);
 
           const normalizedStatus: 'Active' | 'Pending' | 'Approved' =
             u.status === 'pending_approval' || u.status === 'Pending'
@@ -400,27 +421,30 @@ export const useAppStore = create<AppState>()(
               ? 'Approved'
               : 'Active';
 
-          newRecords.push({
+          reconciled.push({
             id: u.id,
             name: u.name,
-            email: emailLower,
-            phone: u.mobile,
-            batch: u.batch || 'B1-Evening',
-            attendance: u.attendanceRate ?? 100,
-            testMarks: 'Pending',
-            xp: u.xp ?? 200,
+            email: emailLower || existing?.email,
+            phone: u.phone ?? u.mobile ?? existing?.phone,
+            batch: u.batch || existing?.batch || 'B1-Evening',
+            attendance: u.attendance ?? u.attendanceRate ?? existing?.attendance ?? 100,
+            testMarks: u.testMarks ?? existing?.testMarks ?? 'Pending',
+            xp: u.xp ?? existing?.xp ?? 200,
             status: normalizedStatus,
-            cefrLevel: u.cefrLevel || 'B1 Intermediate',
-            remarks: 'Newly enrolled student. Ready for interactive speaking & grammar drills.',
+            cefrLevel: u.cefrLevel || existing?.cefrLevel || 'B1 Intermediate',
+            remarks: u.remarks ?? existing?.remarks ?? 'Newly enrolled student. Ready for interactive speaking & grammar drills.',
           });
         }
 
-        const finalStudents = deduplicateStudentRecords([...cleanedCurrent, ...newRecords]);
         return {
-          students: finalStudents,
+          students: deduplicateStudentRecords(reconciled),
           deletedStudentKeys: Array.from(mergedDeleted),
         };
       }),
+
+      syncEnrolledStudents: (enrolled, remoteDeletedKeys = []) => {
+        get().reconcileStudentsFromServer(enrolled, remoteDeletedKeys);
+      },
 
       applyRemoteStudentDeletions: (deletedKeys) => set((state) => {
         if (!deletedKeys || deletedKeys.length === 0) return state;
@@ -513,6 +537,10 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'fuzion-academy-storage',
+      partialize: (state) => {
+        const { students, ...rest } = state;
+        return rest;
+      },
     }
   )
 );

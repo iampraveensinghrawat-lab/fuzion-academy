@@ -22,7 +22,7 @@ export default function LeaderboardTab() {
 
   useStudentRealtimeSync();
 
-  const sortedStudents = [...students].sort((a, b) => b.xp - a.xp);
+  const sortedStudents = [...students].sort((a, b) => (b.xp ?? 0) - (a.xp ?? 0));
 
   return (
     <div className="space-y-6 animate-fade-in pb-16">
