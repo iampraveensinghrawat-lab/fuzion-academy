@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuthStore, UserAccount } from '@/lib/authStore';
 import { useAppStore } from '@/lib/store';
+import { supabase } from '@/lib/supabase';
 import {
   ShieldCheck,
   Users,
@@ -23,16 +24,106 @@ import {
   Gamepad2,
   Sparkles,
   Phone,
+  Trash2,
+  RefreshCw,
 } from 'lucide-react';
 
 export default function AdminDashboardPage() {
   const router = useRouter();
-  const { accounts, auditLogs, approveTeacher, rejectTeacher, logout, currentUser } = useAuthStore();
-  const { students } = useAppStore();
+  const {
+    accounts,
+    auditLogs,
+    approveTeacher,
+    rejectTeacher,
+    logout,
+    currentUser,
+    syncRemoteAccounts,
+    applyRemoteAccountDeletions,
+    removeStudentAccount,
+  } = useAuthStore();
+  const { students, deleteStudent, applyRemoteStudentDeletions } = useAppStore();
 
   const [activeTab, setActiveTab] = useState<'overview' | 'teachers' | 'users' | 'audit'>('overview');
   const [roleFilter, setRoleFilter] = useState('All');
   const [searchUser, setSearchUser] = useState('');
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const syncAllUsers = useCallback(async () => {
+    setIsSyncing(true);
+    try {
+      const res = await fetch('/api/users', { cache: 'no-store' });
+      const data = await res.json();
+      const remoteUsers = Array.isArray(data.users) ? data.users : [];
+      const deletedKeys = Array.isArray(data.deletedKeys) ? data.deletedKeys : [];
+
+      if (deletedKeys.length > 0) {
+        applyRemoteAccountDeletions(deletedKeys);
+        applyRemoteStudentDeletions(deletedKeys);
+      }
+      syncRemoteAccounts(remoteUsers, deletedKeys);
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [syncRemoteAccounts, applyRemoteAccountDeletions, applyRemoteStudentDeletions]);
+
+  useEffect(() => {
+    syncAllUsers();
+    const onFocus = () => syncAllUsers();
+    window.addEventListener('focus', onFocus);
+    const interval = setInterval(syncAllUsers, 6000);
+
+    let channel: any = null;
+    if (supabase) {
+      channel = supabase
+        .channel('admin-users-realtime-sync')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'user_accounts' }, () => {
+          syncAllUsers();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, () => {
+          syncAllUsers();
+        })
+        .subscribe();
+    }
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      clearInterval(interval);
+      if (channel && supabase) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [syncAllUsers]);
+
+  const handleApproveTeacher = async (teacher: UserAccount) => {
+    approveTeacher(teacher.id);
+    await fetch('/api/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: teacher.id, email: teacher.email, status: 'active' }),
+    }).catch(() => {});
+  };
+
+  const handleRejectTeacher = async (teacher: UserAccount) => {
+    rejectTeacher(teacher.id);
+    await fetch('/api/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: teacher.id, email: teacher.email, status: 'disabled' }),
+    }).catch(() => {});
+  };
+
+  const handleDeleteUserAccount = async (user: UserAccount) => {
+    removeStudentAccount(user.id, user.email);
+    if (user.role === 'student') {
+      deleteStudent(user.id);
+    }
+    const params = new URLSearchParams();
+    params.set('id', user.id);
+    if (user.email) params.set('email', user.email);
+    await fetch(`/api/users?${params.toString()}`, { method: 'DELETE' }).catch(() => {});
+  };
 
   const handleLogout = () => {
     logout();
@@ -351,14 +442,14 @@ export default function AdminDashboardPage() {
 
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => approveTeacher(teacher.id)}
+                        onClick={() => handleApproveTeacher(teacher)}
                         className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5 transition-colors"
                       >
                         <CheckCircle className="w-3.5 h-3.5" />
                         <span>Approve Access</span>
                       </button>
                       <button
-                        onClick={() => rejectTeacher(teacher.id)}
+                        onClick={() => handleRejectTeacher(teacher)}
                         className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5 transition-colors"
                       >
                         <XCircle className="w-3.5 h-3.5" />
@@ -382,6 +473,16 @@ export default function AdminDashboardPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={syncAllUsers}
+                  disabled={isSyncing}
+                  className="px-3 py-2 rounded-xl border border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                  title="Sync latest users & deletions"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-indigo-600' : ''}`} />
+                  <span>{isSyncing ? 'Syncing...' : 'Sync Live'}</span>
+                </button>
+
                 <select
                   value={roleFilter}
                   onChange={(e) => setRoleFilter(e.target.value)}
@@ -417,6 +518,7 @@ export default function AdminDashboardPage() {
                     <th className="py-3 px-4">Identifier / Code</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4">Registered Date</th>
+                    <th className="py-3 px-4 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 font-medium">
@@ -456,6 +558,20 @@ export default function AdminDashboardPage() {
                         </span>
                       </td>
                       <td className="py-3 px-4 text-gray-400 text-[11px]">{u.createdDate}</td>
+                      <td className="py-3 px-4 text-center">
+                        {u.role !== 'admin' ? (
+                          <button
+                            onClick={() => handleDeleteUserAccount(u)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white text-[11px] font-bold transition-colors"
+                            title="Delete account across all portals"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-gray-400 font-semibold">Protected</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

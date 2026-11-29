@@ -125,6 +125,12 @@ export default function StudentSignUpPage() {
 
       if (res.success && res.user) {
         useAppStore.getState().syncEnrolledStudents([{ ...res.user, status: 'Active' }]);
+        fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(res.user),
+        }).catch(() => {});
+
         setSuccessMessage(res.message);
         setTimeout(() => {
           router.push('/student/dashboard');

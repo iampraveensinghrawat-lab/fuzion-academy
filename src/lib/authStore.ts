@@ -92,6 +92,9 @@ export interface AuthState {
   resetPassword: (token: string, newPassword: string) => { success: boolean; message: string };
   linkChildToParent: (parentId: string, studentCode: string) => { success: boolean; message: string };
   removeStudentAccount: (id: string, email?: string) => void;
+  deletedAccountKeys: string[];
+  syncRemoteAccounts: (remoteUsers: Partial<UserAccount>[], remoteDeletedKeys?: string[]) => void;
+  applyRemoteAccountDeletions: (deletedKeys: string[]) => void;
 }
 
 // Initial Bootstrap Seed Accounts (Production Ready with realistic credentials)
@@ -211,6 +214,7 @@ export const useAuthStore = create<AuthState>()(
       accounts: INITIAL_ACCOUNTS,
       auditLogs: INITIAL_LOGS,
       resetTokens: [],
+      deletedAccountKeys: [],
 
       login: (emailOrMobile, password, requiredRole) => {
         const { accounts, auditLogs } = get();
@@ -590,12 +594,104 @@ export const useAuthStore = create<AuthState>()(
 
       removeStudentAccount: (id, email) => set((state) => {
         const emailLower = email?.trim().toLowerCase();
+        const keysToAdd = [id];
+        if (emailLower) keysToAdd.push(emailLower);
+
+        const isCurrentDeleted =
+          state.currentUser &&
+          (state.currentUser.id === id ||
+            (emailLower && state.currentUser.email.toLowerCase() === emailLower));
+
         return {
           accounts: state.accounts.filter((a) => {
             if (a.id === id) return false;
             if (emailLower && a.email.toLowerCase() === emailLower) return false;
             return true;
           }),
+          currentUser: isCurrentDeleted ? null : state.currentUser,
+          deletedAccountKeys: [...new Set([...(state.deletedAccountKeys || []), ...keysToAdd])],
+        };
+      }),
+
+      syncRemoteAccounts: (remoteUsers, remoteDeletedKeys = []) => set((state) => {
+        const mergedDeleted = new Set([
+          ...(state.deletedAccountKeys || []).map((k) => k.toLowerCase()),
+          ...remoteDeletedKeys.map((k) => k.toLowerCase()),
+        ]);
+
+        // Filter out remotely deleted accounts
+        const cleanedAccounts: UserAccount[] = [];
+        const seenEmails = new Set<string>();
+        const seenIds = new Set<string>();
+
+        for (const a of state.accounts) {
+          const emailLower = a.email.trim().toLowerCase();
+          if (mergedDeleted.has(a.id.toLowerCase()) || mergedDeleted.has(emailLower)) continue;
+          if (seenEmails.has(emailLower) || seenIds.has(a.id)) continue;
+
+          // Check if remote has an updated status for this account
+          const remoteMatch = remoteUsers.find(
+            (r) =>
+              (r.email && r.email.trim().toLowerCase() === emailLower) ||
+              (r.id && r.id === a.id)
+          );
+
+          seenEmails.add(emailLower);
+          seenIds.add(a.id);
+          cleanedAccounts.push(
+            remoteMatch && remoteMatch.status
+              ? { ...a, status: remoteMatch.status as AccountStatus }
+              : a
+          );
+        }
+
+        // Add any newly registered remote accounts not yet in local accounts
+        for (const r of remoteUsers) {
+          const emailLower = r.email?.trim().toLowerCase();
+          if (!emailLower || !r.name) continue;
+          if ((r.id && mergedDeleted.has(r.id.toLowerCase())) || mergedDeleted.has(emailLower)) continue;
+          if (seenEmails.has(emailLower) || (r.id && seenIds.has(r.id))) continue;
+
+          seenEmails.add(emailLower);
+          if (r.id) seenIds.add(r.id);
+
+          cleanedAccounts.push({
+            id: r.id || `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: r.name,
+            email: emailLower,
+            mobile: r.mobile || '',
+            role: (r.role as UserRole) || 'student',
+            status: (r.status as AccountStatus) || 'active',
+            studentCode: r.studentCode,
+            batch: r.batch,
+            cefrLevel: r.cefrLevel,
+            xp: r.xp,
+            attendanceRate: r.attendanceRate,
+            qualification: r.qualification,
+            experienceYears: r.experienceYears,
+            specialisation: r.specialisation,
+            invitationCodeUsed: r.invitationCodeUsed,
+            createdDate:
+              r.createdDate ||
+              new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          });
+        }
+
+        return {
+          accounts: cleanedAccounts,
+          deletedAccountKeys: Array.from(mergedDeleted),
+        };
+      }),
+
+      applyRemoteAccountDeletions: (deletedKeys) => set((state) => {
+        if (!deletedKeys || deletedKeys.length === 0) return state;
+        const delSet = new Set(deletedKeys.map((k) => k.toLowerCase()));
+        return {
+          accounts: state.accounts.filter((a) => {
+            const e = a.email.trim().toLowerCase();
+            return !delSet.has(a.id.toLowerCase()) && !delSet.has(e);
+          }),
+          deletedAccountKeys: [...new Set([...(state.deletedAccountKeys || []), ...deletedKeys])],
         };
       }),
     }),

@@ -67,7 +67,7 @@ export default function TeacherSignUpPage() {
 
     setIsLoading(true);
 
-    setTimeout(() => {
+    try {
       const res = registerTeacher({
         name: fullName,
         email,
@@ -79,14 +79,33 @@ export default function TeacherSignUpPage() {
         invitationCode,
       });
 
-      setIsLoading(false);
-
       if (res.success) {
+        await fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: fullName.trim(),
+            email: email.trim().toLowerCase(),
+            mobile: mobile.trim(),
+            role: 'teacher',
+            status: res.status || 'pending_approval',
+            qualification,
+            experienceYears,
+            specialisation,
+            invitationCodeUsed: invitationCode.trim().toUpperCase(),
+          }),
+        }).catch(() => {});
+
+        setIsLoading(false);
         setIsPendingSuccess(true);
       } else {
+        setIsLoading(false);
         setErrorMessage(res.message);
       }
-    }, 700);
+    } catch {
+      setIsLoading(false);
+      setErrorMessage('Registration failed. Please try again.');
+    }
   };
 
   return (
