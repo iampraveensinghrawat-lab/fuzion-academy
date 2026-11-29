@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useAppStore } from '@/lib/store';
 import { useAuthStore } from '@/lib/authStore';
 import {
@@ -15,9 +15,25 @@ import {
 } from 'lucide-react';
 
 export default function LeaderboardTab() {
-  const { students, studentName } = useAppStore();
-  const { currentUser } = useAuthStore();
+  const { students, studentName, syncEnrolledStudents } = useAppStore();
+  const { currentUser, accounts } = useAuthStore();
   const activeName = currentUser?.name || studentName;
+
+  useEffect(() => {
+    const authStudents = accounts.filter((a) => a.role === 'student');
+    if (authStudents.length > 0) {
+      syncEnrolledStudents(authStudents);
+    }
+
+    fetch('/api/students')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.students && Array.isArray(data.students) && data.students.length > 0) {
+          syncEnrolledStudents(data.students);
+        }
+      })
+      .catch(() => {});
+  }, [accounts, syncEnrolledStudents]);
 
   const sortedStudents = [...students].sort((a, b) => b.xp - a.xp);
 

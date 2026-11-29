@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAppStore, StudentRecord } from '@/lib/store';
+import { useAuthStore } from '@/lib/authStore';
 import { supabase } from '@/lib/supabase';
 import {
   Users,
@@ -46,7 +47,25 @@ export default function FacultyPortalTab() {
     updateGame,
     openGame,
     setActiveTab,
+    syncEnrolledStudents,
   } = useAppStore();
+  const { accounts } = useAuthStore();
+
+  useEffect(() => {
+    const authStudents = accounts.filter((a) => a.role === 'student');
+    if (authStudents.length > 0) {
+      syncEnrolledStudents(authStudents);
+    }
+
+    fetch('/api/students')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.students && Array.isArray(data.students) && data.students.length > 0) {
+          syncEnrolledStudents(data.students);
+        }
+      })
+      .catch(() => {});
+  }, [accounts, syncEnrolledStudents]);
 
   const [activeSubTab, setActiveSubTab] = useState<
     'students' | 'attendance' | 'quizzes' | 'homework' | 'uploader' | 'pdf-uploader' | 'reports'

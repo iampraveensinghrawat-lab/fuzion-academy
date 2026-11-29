@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AuthCardLayout from '@/components/auth/AuthCardLayout';
 import { useAuthStore } from '@/lib/authStore';
+import { useAppStore } from '@/lib/store';
 import {
   Eye,
   EyeOff,
@@ -97,7 +98,14 @@ export default function StudentSignUpPage() {
 
       setIsLoading(false);
 
-      if (res.success) {
+      if (res.success && res.user) {
+        useAppStore.getState().syncEnrolledStudents([res.user]);
+        fetch('/api/students', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(res.user),
+        }).catch(() => {});
+
         setSuccessMessage(res.message);
         setTimeout(() => {
           router.push('/student/dashboard');

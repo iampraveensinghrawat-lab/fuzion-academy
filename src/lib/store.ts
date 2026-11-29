@@ -85,6 +85,7 @@ export interface AppState {
   customGames: GameItem[];
   deletedMaterialIds: string[];
   deletedGameIds: string[];
+  deletedStudentKeys: string[];
   
   // Actions
   setRole: (role: UserRole) => void;
@@ -106,6 +107,18 @@ export interface AppState {
   addStudent: (student: Omit<StudentRecord, 'id'>) => void;
   updateStudent: (id: string, updates: Partial<StudentRecord>) => void;
   deleteStudent: (id: string) => void;
+  syncEnrolledStudents: (
+    enrolled: Array<{
+      id: string;
+      name: string;
+      email?: string;
+      mobile?: string;
+      batch?: string;
+      cefrLevel?: string;
+      xp?: number;
+      attendanceRate?: number;
+    }>
+  ) => void;
   
   // Speaking Assessments
   saveSpeakingAssessment: (assessment: Omit<SpeakingAssessmentRecord, 'id' | 'date'>) => void;
@@ -146,6 +159,7 @@ export const useAppStore = create<AppState>()(
       customGames: [],
       deletedMaterialIds: [],
       deletedGameIds: [],
+      deletedStudentKeys: [],
 
       // Initial Student Records matching Screenshot 2026-11-04 004922.png
       students: [
@@ -306,9 +320,51 @@ export const useAppStore = create<AppState>()(
         students: state.students.map((s) => s.id === id ? { ...s, ...updates } : s)
       })),
 
-      deleteStudent: (id) => set((state) => ({
-        students: state.students.filter((s) => s.id !== id)
-      })),
+      deleteStudent: (id) => set((state) => {
+        const target = state.students.find((s) => s.id === id);
+        const keysToAdd = [id];
+        if (target?.email) keysToAdd.push(target.email.toLowerCase());
+        return {
+          students: state.students.filter((s) => s.id !== id),
+          deletedStudentKeys: [...new Set([...(state.deletedStudentKeys || []), ...keysToAdd])],
+        };
+      }),
+
+      syncEnrolledStudents: (enrolled) => set((state) => {
+        const deleted = new Set(state.deletedStudentKeys || []);
+        const existingEmails = new Set(
+          state.students.map((s) => s.email?.toLowerCase()).filter(Boolean)
+        );
+        const existingIds = new Set(state.students.map((s) => s.id));
+
+        const newRecords: StudentRecord[] = [];
+        for (const u of enrolled) {
+          const emailLower = u.email?.trim().toLowerCase();
+          if (deleted.has(u.id) || (emailLower && deleted.has(emailLower))) continue;
+          if (existingIds.has(u.id) || (emailLower && existingEmails.has(emailLower))) continue;
+
+          if (emailLower) existingEmails.add(emailLower);
+          existingIds.add(u.id);
+
+          newRecords.push({
+            id: u.id,
+            name: u.name,
+            email: emailLower,
+            phone: u.mobile,
+            batch: u.batch || 'B1-Evening',
+            attendance: u.attendanceRate ?? 100,
+            testMarks: 'Pending',
+            xp: u.xp ?? 200,
+            cefrLevel: u.cefrLevel || 'B1 Intermediate',
+            remarks: 'Newly enrolled student. Ready for interactive speaking & grammar drills.',
+          });
+        }
+
+        if (newRecords.length === 0) return state;
+        return {
+          students: [...state.students, ...newRecords],
+        };
+      }),
 
       saveSpeakingAssessment: (assessment) => set((state) => ({
         speakingHistory: [
