@@ -9,7 +9,7 @@ import { Eye, EyeOff, Lock, Mail, ArrowRight, Loader2, AlertCircle, ShieldAlert,
 
 export default function AdminLoginPage() {
   const router = useRouter();
-  const { login } = useAuthStore();
+  const { loginWithSync } = useAuthStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -22,16 +22,14 @@ export default function AdminLoginPage() {
     setIsLoading(true);
     setErrorMessage('');
 
-    setTimeout(() => {
-      const res = login(email, password, 'admin');
-      setIsLoading(false);
+    const res = await loginWithSync(email, password, 'admin');
+    setIsLoading(false);
 
-      if (res.success) {
-        router.push('/admin/dashboard');
-      } else {
-        setErrorMessage(res.message);
-      }
-    }, 600);
+    if (res.success) {
+      router.push('/admin/dashboard');
+    } else {
+      setErrorMessage(res.message);
+    }
   };
 
   return (

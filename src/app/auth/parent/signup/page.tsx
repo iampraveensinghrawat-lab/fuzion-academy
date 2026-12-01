@@ -56,7 +56,16 @@ export default function ParentSignUpPage() {
 
     setIsLoading(true);
 
-    setTimeout(() => {
+    try {
+      // Sync remote students so child studentCode lookup works across devices
+      const uRes = await fetch(`/api/users?t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+      if (uRes && uRes.ok) {
+        const uData = await uRes.json().catch(() => ({}));
+        if (Array.isArray(uData.users)) {
+          useAuthStore.getState().syncRemoteAccounts(uData.users, uData.deletedKeys || []);
+        }
+      }
+
       const res = registerParent({
         name: fullName,
         email,
@@ -66,17 +75,26 @@ export default function ParentSignUpPage() {
         studentCode,
       });
 
-      setIsLoading(false);
+      if (res.success && res.user) {
+        await fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(res.user),
+        }).catch(() => {});
 
-      if (res.success) {
+        setIsLoading(false);
         setSuccessMessage(res.message);
         setTimeout(() => {
           router.push('/parent/dashboard');
         }, 1200);
       } else {
+        setIsLoading(false);
         setErrorMessage(res.message);
       }
-    }, 700);
+    } catch {
+      setIsLoading(false);
+      setErrorMessage('Registration failed. Please try again.');
+    }
   };
 
   return (

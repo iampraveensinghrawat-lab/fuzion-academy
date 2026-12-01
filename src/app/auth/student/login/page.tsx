@@ -9,7 +9,7 @@ import { Eye, EyeOff, Lock, Mail, ArrowRight, Loader2, AlertCircle } from 'lucid
 
 export default function StudentLoginPage() {
   const router = useRouter();
-  const { login } = useAuthStore();
+  const { loginWithSync } = useAuthStore();
 
   const [emailOrMobile, setEmailOrMobile] = useState('');
   const [password, setPassword] = useState('');
@@ -23,16 +23,14 @@ export default function StudentLoginPage() {
     setIsLoading(true);
     setErrorMessage('');
 
-    setTimeout(() => {
-      const res = login(emailOrMobile, password, 'student');
-      setIsLoading(false);
+    const res = await loginWithSync(emailOrMobile, password, 'student');
+    setIsLoading(false);
 
-      if (res.success) {
-        router.push('/student/dashboard');
-      } else {
-        setErrorMessage(res.message);
-      }
-    }, 600);
+    if (res.success) {
+      router.push('/student/dashboard');
+    } else {
+      setErrorMessage(res.message);
+    }
   };
 
   return (

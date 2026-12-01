@@ -57,6 +57,7 @@ export interface AuthState {
 
   // Actions
   login: (emailOrMobile: string, password: string, requiredRole: UserRole) => { success: boolean; message: string; user?: UserAccount };
+  loginWithSync: (emailOrMobile: string, password: string, requiredRole: UserRole) => Promise<{ success: boolean; message: string; user?: UserAccount }>;
   logout: () => void;
   registerStudent: (data: {
     name: string;
@@ -284,6 +285,45 @@ export const useAuthStore = create<AuthState>()(
         });
 
         return { success: true, message: 'Login successful!', user };
+      },
+
+      loginWithSync: async (emailOrMobile, password, requiredRole) => {
+        try {
+          const ts = Date.now();
+          const [usersRes, studentsRes] = await Promise.all([
+            fetch(`/api/users?t=${ts}`, { cache: 'no-store' }).catch(() => null),
+            requiredRole === 'student'
+              ? fetch(`/api/students?t=${ts}`, { cache: 'no-store' }).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+
+          const mergedRemote: Partial<UserAccount>[] = [];
+          const mergedDeleted: string[] = [];
+
+          if (usersRes && usersRes.ok) {
+            const uData = await usersRes.json().catch(() => ({}));
+            if (Array.isArray(uData.users)) mergedRemote.push(...uData.users);
+            if (Array.isArray(uData.deletedKeys)) mergedDeleted.push(...uData.deletedKeys);
+          }
+
+          if (studentsRes && studentsRes.ok) {
+            const sData = await studentsRes.json().catch(() => ({}));
+            if (Array.isArray(sData.students)) {
+              for (const s of sData.students) {
+                mergedRemote.push({ ...s, role: 'student' });
+              }
+            }
+            if (Array.isArray(sData.deletedKeys)) mergedDeleted.push(...sData.deletedKeys);
+          }
+
+          if (mergedRemote.length > 0 || mergedDeleted.length > 0) {
+            get().syncRemoteAccounts(mergedRemote, mergedDeleted);
+          }
+        } catch {
+          // Proceed with local accounts if offline
+        }
+
+        return get().login(emailOrMobile, password, requiredRole);
       },
 
       logout: () => set({ currentUser: null }),

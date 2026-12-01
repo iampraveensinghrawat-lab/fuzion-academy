@@ -9,7 +9,7 @@ import { Eye, EyeOff, Lock, Mail, ArrowRight, Loader2, AlertCircle, Info } from 
 
 export default function TeacherLoginPage() {
   const router = useRouter();
-  const { login } = useAuthStore();
+  const { loginWithSync } = useAuthStore();
 
   const [emailOrMobile, setEmailOrMobile] = useState('');
   const [password, setPassword] = useState('');
@@ -25,20 +25,18 @@ export default function TeacherLoginPage() {
     setErrorMessage('');
     setIsPendingApproval(false);
 
-    setTimeout(() => {
-      const res = login(emailOrMobile, password, 'teacher');
-      setIsLoading(false);
+    const res = await loginWithSync(emailOrMobile, password, 'teacher');
+    setIsLoading(false);
 
-      if (res.success) {
-        router.push('/teacher/dashboard');
+    if (res.success) {
+      router.push('/teacher/dashboard');
+    } else {
+      if (res.message.includes('pending Administrator approval')) {
+        setIsPendingApproval(true);
       } else {
-        if (res.message.includes('pending Administrator approval')) {
-          setIsPendingApproval(true);
-        } else {
-          setErrorMessage(res.message);
-        }
+        setErrorMessage(res.message);
       }
-    }, 600);
+    }
   };
 
   return (

@@ -9,7 +9,7 @@ import { Eye, EyeOff, Lock, Mail, ArrowRight, Loader2, AlertCircle, HeartHandsha
 
 export default function ParentLoginPage() {
   const router = useRouter();
-  const { login } = useAuthStore();
+  const { loginWithSync } = useAuthStore();
 
   const [emailOrMobile, setEmailOrMobile] = useState('');
   const [password, setPassword] = useState('');
@@ -23,16 +23,14 @@ export default function ParentLoginPage() {
     setIsLoading(true);
     setErrorMessage('');
 
-    setTimeout(() => {
-      const res = login(emailOrMobile, password, 'parent');
-      setIsLoading(false);
+    const res = await loginWithSync(emailOrMobile, password, 'parent');
+    setIsLoading(false);
 
-      if (res.success) {
-        router.push('/parent/dashboard');
-      } else {
-        setErrorMessage(res.message);
-      }
-    }, 600);
+    if (res.success) {
+      router.push('/parent/dashboard');
+    } else {
+      setErrorMessage(res.message);
+    }
   };
 
   return (
