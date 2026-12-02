@@ -35,7 +35,15 @@ export interface SyncedUserRecord {
   invitationCodeUsed?: string;
   relationship?: string;
   linkedStudentCodes?: string[];
+  passwordHash?: string;
   createdDate?: string;
+}
+
+export interface StoredResetToken {
+  tokenHash: string;
+  email: string;
+  role: SyncedUserRecord['role'];
+  expiresAt: number;
 }
 
 export interface CloudSyncPayload {
@@ -45,6 +53,14 @@ export interface CloudSyncPayload {
 
 const STORAGE_BUCKET = 'study-materials';
 const STORAGE_PATH = 'system/fuzion-users-sync.json';
+const RESET_TOKENS_PATH = 'system/fuzion-reset-tokens.json';
+
+export function sanitizeUserRecord<T extends SyncedUserRecord>(
+  user: T
+): Omit<T, 'passwordHash'> {
+  const { passwordHash: _omitted, ...safeUser } = user;
+  return safeUser;
+}
 
 const INITIAL_SEED_USERS: SyncedUserRecord[] = [
   {
@@ -503,7 +519,12 @@ export async function upsertCloudUser(
 
     const existingUser = idx >= 0 ? users[idx] : null;
     const baseUser: SyncedUserRecord = existingUser
-      ? { ...existingUser, ...user, email: emailLower }
+      ? {
+          ...existingUser,
+          ...user,
+          email: emailLower,
+          passwordHash: user.passwordHash ?? existingUser.passwordHash,
+        }
       : { ...user, email: emailLower };
 
     if (baseUser.role === 'student') {
@@ -612,4 +633,98 @@ export function deleteMemoryUser(id?: string, email?: string) {
       memoryUsersRegistry.splice(i, 1);
     }
   }
+}
+
+const globalForResetCache = globalThis as typeof globalThis & {
+  __fuzionPersistentResetTokens?: StoredResetToken[];
+};
+
+function getMemoryResetTokens(): StoredResetToken[] {
+  if (!globalForResetCache.__fuzionPersistentResetTokens) {
+    globalForResetCache.__fuzionPersistentResetTokens = [];
+  }
+  return globalForResetCache.__fuzionPersistentResetTokens;
+}
+
+async function readResetTokensFromStorage(): Promise<StoredResetToken[]> {
+  try {
+    const bucket = supabaseServer.storage.from(STORAGE_BUCKET);
+    const { data: pubData } = bucket.getPublicUrl(RESET_TOKENS_PATH);
+    if (pubData?.publicUrl) {
+      const res = await fetch(`${pubData.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        const parsed = (await res.json()) as { tokens?: StoredResetToken[] };
+        if (Array.isArray(parsed.tokens)) {
+          globalForResetCache.__fuzionPersistentResetTokens = parsed.tokens;
+          return parsed.tokens;
+        }
+      }
+    }
+    const { data: blob, error } = await bucket.download(RESET_TOKENS_PATH);
+    if (!error && blob) {
+      const parsed = JSON.parse(await blob.text()) as { tokens?: StoredResetToken[] };
+      if (Array.isArray(parsed.tokens)) {
+        globalForResetCache.__fuzionPersistentResetTokens = parsed.tokens;
+        return parsed.tokens;
+      }
+    }
+  } catch {
+    // Fallback to in-process cache
+  }
+  return getMemoryResetTokens();
+}
+
+async function writeResetTokensToStorage(tokens: StoredResetToken[]): Promise<boolean> {
+  const now = Date.now();
+  const active = tokens.filter((t) => t.expiresAt > now);
+  globalForResetCache.__fuzionPersistentResetTokens = active;
+
+  try {
+    const body = Buffer.from(JSON.stringify({ tokens: active }, null, 2), 'utf8');
+    const { error } = await supabaseServer.storage
+      .from(STORAGE_BUCKET)
+      .upload(RESET_TOKENS_PATH, body, {
+        contentType: 'application/json',
+        upsert: true,
+        cacheControl: '0',
+      });
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Persist a hashed password reset token in cloud storage so it works across
+ * serverless invocations and browser sessions.
+ */
+export async function savePasswordResetToken(record: StoredResetToken): Promise<boolean> {
+  return withRegistryLock(async () => {
+    const existing = await readResetTokensFromStorage();
+    const now = Date.now();
+    // Replace any older pending tokens for the same email + role
+    const filtered = existing.filter(
+      (t) =>
+        t.expiresAt > now &&
+        !(t.email.toLowerCase() === record.email.toLowerCase() && t.role === record.role)
+    );
+    filtered.push(record);
+    return writeResetTokensToStorage(filtered);
+  });
+}
+
+/**
+ * Atomically validate and consume a single-use password reset token.
+ */
+export async function consumePasswordResetToken(
+  tokenHash: string
+): Promise<StoredResetToken | null> {
+  return withRegistryLock(async () => {
+    const existing = await readResetTokensFromStorage();
+    const now = Date.now();
+    const match = existing.find((t) => t.tokenHash === tokenHash && t.expiresAt > now) || null;
+    const remaining = existing.filter((t) => t.expiresAt > now && t.tokenHash !== tokenHash);
+    await writeResetTokensToStorage(remaining);
+    return match;
+  });
 }

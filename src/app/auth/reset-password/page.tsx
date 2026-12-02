@@ -2,9 +2,9 @@
 
 import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
-import { useSearchParams, useRouter } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import AuthCardLayout from '@/components/auth/AuthCardLayout';
-import { useAuthStore } from '@/lib/authStore';
+import { UserRole } from '@/lib/authStore';
 import {
   Eye,
   EyeOff,
@@ -14,18 +14,15 @@ import {
   AlertCircle,
   CheckCircle,
   KeyRound,
-  ShieldCheck,
 } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 
 function ResetPasswordContent() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const token = searchParams.get('token') || '';
   const email = searchParams.get('email') || '';
-
-  const { resetPassword, resetTokens } = useAuthStore();
+  const roleParam = (searchParams.get('role') as UserRole) || 'student';
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -33,10 +30,7 @@ function ResetPasswordContent() {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
-
-  // Check token existence
-  const activeToken = resetTokens.find((r) => r.token === token);
-  const isTokenValid = Boolean(activeToken && Date.now() < activeToken.expiresAt);
+  const [resolvedRole, setResolvedRole] = useState<UserRole>(roleParam);
 
   // Password strength indicators
   const hasMinLength = newPassword.length >= 6;
@@ -59,21 +53,38 @@ function ResetPasswordContent() {
 
     setIsLoading(true);
 
-    setTimeout(() => {
-      const res = resetPassword(token, newPassword);
-      setIsLoading(false);
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token,
+          newPassword,
+          confirmPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
 
-      if (res.success) {
+      if (res.ok && data.success) {
+        if (data.role) {
+          setResolvedRole(data.role as UserRole);
+        }
         setIsSuccess(true);
       } else {
-        setErrorMessage(res.message);
+        setErrorMessage(
+          data.error || 'Invalid or expired password reset link. Please request a fresh one.'
+        );
       }
-    }, 600);
+    } catch {
+      setErrorMessage('Network error while resetting password. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
     <AuthCardLayout
-      role="student"
+      role={resolvedRole}
       badgeText="Security Verification"
       heroHeadline="Create a Secure New Password."
       heroDescription="Ensure your new password uses a combination of letters, numbers, and symbols to protect your English learning achievements and personal reports."
@@ -95,10 +106,10 @@ function ResetPasswordContent() {
           </p>
 
           <Link
-            href="/auth"
+            href={`/auth/${resolvedRole}/login`}
             className="inline-flex items-center gap-2 px-6 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-md transition-colors"
           >
-            <span>BACK TO LOGIN PORTAL</span>
+            <span>GO TO {resolvedRole.toUpperCase()} LOGIN PORTAL</span>
             <ArrowRight className="w-4 h-4" />
           </Link>
         </div>

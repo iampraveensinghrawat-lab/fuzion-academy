@@ -4,8 +4,8 @@ import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import AuthCardLayout from '@/components/auth/AuthCardLayout';
-import { useAuthStore, UserRole } from '@/lib/authStore';
-import { Mail, ArrowRight, Loader2, AlertCircle, CheckCircle, KeyRound, ExternalLink } from 'lucide-react';
+import { UserRole } from '@/lib/authStore';
+import { Mail, ArrowRight, Loader2, AlertCircle, CheckCircle, KeyRound } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,13 +13,11 @@ function ForgotPasswordContent() {
   const searchParams = useSearchParams();
   const initialRole = (searchParams.get('role') as UserRole) || 'student';
 
-  const { requestPasswordReset } = useAuthStore();
-
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>(initialRole);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const [successData, setSuccessData] = useState<{ message: string; token?: string } | null>(null);
+  const [successData, setSuccessData] = useState<{ message: string } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,16 +25,33 @@ function ForgotPasswordContent() {
     setErrorMessage('');
     setSuccessData(null);
 
-    setTimeout(() => {
-      const res = requestPasswordReset(email);
-      setIsLoading(false);
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          role,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
 
-      if (res.success) {
-        setSuccessData({ message: res.message, token: res.token });
+      if (res.ok && data.success) {
+        setSuccessData({
+          message:
+            data.message ||
+            `If an account exists for ${email.trim().toLowerCase()}, a password reset link has been sent to your email.`,
+        });
       } else {
-        setErrorMessage(res.message);
+        setErrorMessage(
+          data.error || 'Could not dispatch password reset email. Please try again.'
+        );
       }
-    }, 600);
+    } catch {
+      setErrorMessage('Network error while contacting mail server. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -63,21 +78,9 @@ function ForgotPasswordContent() {
             </p>
           </div>
 
-          {/* Instant Test Link */}
-          {successData.token && (
-            <div className="p-3 bg-white rounded-2xl border border-emerald-200 text-xs space-y-2">
-              <span className="text-[10px] uppercase font-bold text-gray-500 block">
-                Direct Password Reset Link (Click to Test):
-              </span>
-              <Link
-                href={`/auth/reset-password?token=${successData.token}&email=${encodeURIComponent(email)}`}
-                className="font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1.5 break-all text-[11px]"
-              >
-                <span>/auth/reset-password?token={successData.token.substring(0, 18)}...</span>
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-              </Link>
-            </div>
-          )}
+          <div className="p-3 bg-white rounded-2xl border border-emerald-200 text-xs text-center text-gray-600">
+            Check your Gmail Inbox, Spam, or Promotions folder for an email from <strong>Fuzion Academy</strong>.
+          </div>
 
           <div className="pt-2 text-center">
             <Link

@@ -87,6 +87,7 @@ export default function TeacherSignUpPage() {
             name: fullName.trim(),
             email: email.trim().toLowerCase(),
             mobile: mobile.trim(),
+            password,
             role: 'teacher',
             status: res.status || 'pending_approval',
             qualification,

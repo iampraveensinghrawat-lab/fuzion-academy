@@ -2,22 +2,8 @@ import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { validateResetPasswordInput } from '@/lib/security/validator';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
-
-interface ResetTokenRecord {
-  email: string;
-  expiresAt: number;
-}
-
-const globalForResetTokens = globalThis as typeof globalThis & {
-  __fuzionResetTokens?: Map<string, ResetTokenRecord>;
-};
-
-function getResetTokenStore(): Map<string, ResetTokenRecord> {
-  if (!globalForResetTokens.__fuzionResetTokens) {
-    globalForResetTokens.__fuzionResetTokens = new Map<string, ResetTokenRecord>();
-  }
-  return globalForResetTokens.__fuzionResetTokens;
-}
+import { consumePasswordResetToken, patchCloudUser } from '@/lib/serverSyncRegistry';
+import { hashPassword } from '@/lib/security/password';
 
 export async function POST(req: Request) {
   try {
@@ -31,7 +17,7 @@ export async function POST(req: Request) {
     const validation = validateResetPasswordInput(body);
     if (!validation.success || !validation.data) {
       return NextResponse.json(
-        { error: 'Invalid input format', details: validation.errors },
+        { error: 'Invalid password reset request.', details: validation.errors },
         { status: 400 }
       );
     }
@@ -47,25 +33,29 @@ export async function POST(req: Request) {
     }
 
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-    const store = getResetTokenStore();
-    const record = store.get(tokenHash);
+    const record = await consumePasswordResetToken(tokenHash);
 
-    if (!record || record.expiresAt <= Date.now()) {
-      if (record) {
-        store.delete(tokenHash);
-      }
+    if (!record) {
       return NextResponse.json(
-        { error: 'Invalid or expired password reset token.' },
+        { error: 'Invalid or expired password reset token. Please request a fresh link.' },
         { status: 400 }
       );
     }
 
-    // Single-use token: delete immediately upon verification
-    store.delete(tokenHash);
+    const passwordHash = hashPassword(newPassword);
+    const updated = await patchCloudUser({ email: record.email }, { passwordHash });
+
+    if (!updated.user) {
+      return NextResponse.json(
+        { error: 'Associated user account could not be found.' },
+        { status: 404 }
+      );
+    }
 
     return NextResponse.json({
       success: true,
-      message: 'Password successfully updated! You may now log in with your new credentials.',
+      role: updated.user.role,
+      message: 'Password successfully updated! You may now log in with your new password.',
     });
   } catch (error: any) {
     return safeErrorResponse(error, 'Password update failed', 500);

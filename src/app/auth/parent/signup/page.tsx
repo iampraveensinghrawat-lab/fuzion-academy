@@ -95,7 +95,7 @@ export default function ParentSignUpPage() {
         const userSyncRes = await fetch('/api/users', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...res.user, mode: 'signup' }),
+          body: JSON.stringify({ ...res.user, password, mode: 'signup' }),
         });
 
         if (userSyncRes.status === 409) {

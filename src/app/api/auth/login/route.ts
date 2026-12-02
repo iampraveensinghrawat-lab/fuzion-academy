@@ -4,7 +4,8 @@ import { validateLoginInput } from '@/lib/security/validator';
 import { checkAccountBackoff, recordAuthAttempt } from '@/lib/security/rateLimit';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
 import { SESSION_COOKIE_NAME, signSessionToken } from '@/lib/security/session';
-import { getCloudRegistry, SyncedUserRecord } from '@/lib/serverSyncRegistry';
+import { getCloudRegistry, sanitizeUserRecord, SyncedUserRecord } from '@/lib/serverSyncRegistry';
+import { verifyPasswordHash } from '@/lib/security/password';
 import { isSupabaseServerConfigured, supabaseServer } from '@/lib/supabaseServer';
 
 function matchesIdentifier(
@@ -177,8 +178,16 @@ export async function POST(req: Request) {
       );
     }
 
-    // 5. Server-side Admin Password Check
-    if (role === 'admin') {
+    // 5. Server-side Password Verification
+    if (matchedUser.passwordHash) {
+      if (!verifyPasswordHash(password, matchedUser.passwordHash)) {
+        recordAuthAttempt(emailOrMobile, false);
+        return NextResponse.json(
+          { error: 'Invalid password. Please check your password or use Forgot Password.' },
+          { status: 401 }
+        );
+      }
+    } else if (role === 'admin') {
       const expectedAdminPassword = process.env.ADMIN_PASSWORD || 'Admin@Secure2026';
       if (!timingSafePasswordEqual(password, expectedAdminPassword)) {
         recordAuthAttempt(emailOrMobile, false);
@@ -202,7 +211,7 @@ export async function POST(req: Request) {
       success: true,
       message: `Successfully authenticated for ${matchedUser.role} portal.`,
       role: matchedUser.role,
-      user: matchedUser,
+      user: sanitizeUserRecord(matchedUser),
     });
 
     res.cookies.set(SESSION_COOKIE_NAME, token, {

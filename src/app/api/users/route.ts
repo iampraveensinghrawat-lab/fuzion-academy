@@ -7,8 +7,10 @@ import {
   upsertCloudUser,
   patchCloudUser,
   deleteCloudUser,
+  sanitizeUserRecord,
   SyncedUserRecord,
 } from '@/lib/serverSyncRegistry';
+import { hashPassword } from '@/lib/security/password';
 
 export const dynamic = 'force-dynamic';
 
@@ -88,7 +90,7 @@ export async function GET(req: NextRequest) {
       if (seenEmails.has(emailLower)) continue;
       if (deletedSet.has(m.id) || deletedSet.has(emailLower)) continue;
       seenEmails.add(emailLower);
-      combined.push(m);
+      combined.push(sanitizeUserRecord(m));
     }
 
     return NextResponse.json(
@@ -180,6 +182,10 @@ export async function POST(req: NextRequest) {
       linkedStudentCodes: Array.isArray(body.linkedStudentCodes)
         ? body.linkedStudentCodes
         : undefined,
+      passwordHash:
+        typeof body.password === 'string' && body.password.length >= 6
+          ? hashPassword(body.password)
+          : undefined,
       createdDate:
         body.createdDate ||
         new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
@@ -209,7 +215,7 @@ export async function POST(req: NextRequest) {
       { onConflict: 'email' }
     );
 
-    return NextResponse.json({ success: true, user: saved });
+    return NextResponse.json({ success: true, user: sanitizeUserRecord(saved) });
   } catch (err: any) {
     return safeErrorResponse(err, 'Failed to sync user account', 500);
   }

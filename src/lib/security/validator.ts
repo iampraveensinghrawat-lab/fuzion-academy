@@ -189,7 +189,10 @@ export function validateSignupInput(body: any): ValidationResult<{
 /**
  * Validates Forgot Password Input
  */
-export function validateForgotPasswordInput(body: any): ValidationResult<{ email: string }> {
+export function validateForgotPasswordInput(body: any): ValidationResult<{
+  email: string;
+  role?: UserRoleType;
+}> {
   if (!body || typeof body !== 'object' || typeof body.email !== 'string') {
     return { success: false, errors: ['email must be a valid string'] };
   }
@@ -197,7 +200,11 @@ export function validateForgotPasswordInput(body: any): ValidationResult<{ email
   if (!EMAIL_REGEX.test(email) || email.length > 100) {
     return { success: false, errors: ['Invalid email format'] };
   }
-  return { success: true, data: { email } };
+  const role =
+    typeof body.role === 'string' && VALID_ROLES.includes(body.role as UserRoleType)
+      ? (body.role as UserRoleType)
+      : undefined;
+  return { success: true, data: { email, role } };
 }
 
 /**

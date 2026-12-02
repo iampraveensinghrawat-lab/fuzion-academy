@@ -94,6 +94,7 @@ export default function StudentSignUpPage() {
           name: fullName.trim(),
           email: email.trim().toLowerCase(),
           mobile: mobile.trim(),
+          password,
           batch: batchCode || 'B1-Evening',
           cefrLevel,
           xp: 200,

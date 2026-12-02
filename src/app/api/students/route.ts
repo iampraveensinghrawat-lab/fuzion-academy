@@ -9,6 +9,7 @@ import {
   deleteCloudUser,
   SyncedUserRecord,
 } from '@/lib/serverSyncRegistry';
+import { hashPassword } from '@/lib/security/password';
 
 export const dynamic = 'force-dynamic';
 
@@ -191,6 +192,10 @@ export async function POST(req: NextRequest) {
           ? body.status
           : 'Active',
       studentCode: typeof body.studentCode === 'string' ? body.studentCode : undefined,
+      passwordHash:
+        isSignup && typeof body.password === 'string' && body.password.length >= 6
+          ? hashPassword(body.password)
+          : undefined,
     };
 
     const { user: saved } = await upsertCloudUser(record);
