@@ -20,6 +20,33 @@ export default function StudentDashboardPage() {
   const { activeTab, setActiveTab } = useAppStore();
   const { currentUser, logout } = useAuthStore();
 
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'student' || currentUser.studentCode) return;
+
+    let cancelled = false;
+    fetch(`/api/students?t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.students)) return;
+        const match = data.students.find(
+          (s: { email?: string; studentCode?: string }) =>
+            s.email?.toLowerCase() === currentUser.email.toLowerCase()
+        );
+        if (match?.studentCode) {
+          useAuthStore.setState((state) => ({
+            currentUser: state.currentUser
+              ? { ...state.currentUser, studentCode: match.studentCode }
+              : null,
+          }));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
+
   const handleLogout = () => {
     logout();
     router.push('/auth');
@@ -31,8 +58,10 @@ export default function StudentDashboardPage() {
       <div className="bg-[#1a2b6b] text-white py-1.5 px-4 sm:px-8 flex items-center justify-between text-xs font-semibold">
         <div className="flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span>Student Portal Active &bull; Logged in as: {currentUser?.name || 'Rahul Sharma'}</span>
-          <span className="opacity-60 hidden sm:inline">({currentUser?.studentCode || 'FA-STU-101'})</span>
+          <span>Student Portal Active &bull; Logged in as: {currentUser?.name || 'Student'}</span>
+          <span className="opacity-60 hidden sm:inline">
+            ({currentUser?.studentCode || 'Assigning ID...'})
+          </span>
         </div>
         <button
           onClick={handleLogout}

@@ -123,6 +123,7 @@ export async function middleware(req: NextRequest) {
   } else if (
     pathname.startsWith('/api/quizzes') ||
     pathname.startsWith('/api/speaking-evaluate') ||
+    pathname.startsWith('/api/parent/') ||
     pathname.endsWith('-upload')
   ) {
     tier = 'user';

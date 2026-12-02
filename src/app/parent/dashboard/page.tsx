@@ -1,13 +1,11 @@
 'use client';
 
-import React, { useState } from 'react';
-import Link from 'next/link';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/lib/authStore';
 import { useAppStore } from '@/lib/store';
 import CertificateModal from '@/components/CertificateModal';
 import {
-  Users,
   Award,
   Flame,
   CalendarCheck,
@@ -21,13 +19,27 @@ import {
   Eye,
   Plus,
   HeartHandshake,
-  Shield,
   Download,
 } from 'lucide-react';
 
+interface LinkedChildProfile {
+  id: string;
+  name: string;
+  studentCode: string;
+  batch: string;
+  cefrLevel: string;
+  course: string;
+  xp: number;
+  level: number;
+  streak: number;
+  attendanceRate: number;
+  testMarks: string;
+  remarks: string;
+}
+
 export default function ParentDashboardPage() {
   const router = useRouter();
-  const { currentUser, accounts, linkChildToParent, logout } = useAuthStore();
+  const { currentUser, accounts, logout } = useAuthStore();
   const { homeworks, speakingHistory, setCertificateModalOpen } = useAppStore();
 
   const handleLogout = () => {
@@ -35,30 +47,142 @@ export default function ParentDashboardPage() {
     router.push('/auth');
   };
 
-  // Find linked students
-  const linkedCodes = currentUser?.linkedStudentCodes || ['FA-STU-101'];
-  const allStudents = accounts.filter((a) => a.role === 'student');
-  const linkedStudents = allStudents.filter((s) =>
-    linkedCodes.includes(s.studentCode || '')
+  const linkedCodes = useMemo(
+    () => (currentUser?.linkedStudentCodes || []).map((c) => c.trim().toUpperCase()).filter(Boolean),
+    [currentUser?.linkedStudentCodes]
   );
 
-  const [selectedStudentCode, setSelectedStudentCode] = useState(linkedCodes[0] || 'FA-STU-101');
+  const [remoteChildren, setRemoteChildren] = useState<LinkedChildProfile[]>([]);
+  const [isLoadingChildren, setIsLoadingChildren] = useState(true);
+  const [selectedStudentCode, setSelectedStudentCode] = useState(linkedCodes[0] || '');
   const [newStudentCodeInput, setNewStudentCodeInput] = useState('');
   const [linkMessage, setLinkMessage] = useState<{ text: string; success: boolean } | null>(null);
+  const [isLinking, setIsLinking] = useState(false);
 
-  const activeChild =
-    linkedStudents.find((s) => s.studentCode === selectedStudentCode) ||
-    linkedStudents[0] ||
-    allStudents[0];
+  const loadChildren = async (codesOverride?: string[]) => {
+    setIsLoadingChildren(true);
+    try {
+      const codesToQuery = (codesOverride || linkedCodes).join(',');
+      const url = codesToQuery
+        ? `/api/parent/children?codes=${encodeURIComponent(codesToQuery)}&t=${Date.now()}`
+        : `/api/parent/children?t=${Date.now()}`;
+      const res = await fetch(url, { cache: 'no-store', credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (Array.isArray(data.children)) {
+          setRemoteChildren(data.children);
+        }
+      }
+    } catch {
+      // Fallback to strictly filtered local store records below
+    } finally {
+      setIsLoadingChildren(false);
+    }
+  };
 
-  const handleLinkNewChild = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'parent') {
+      setIsLoadingChildren(false);
+      return;
+    }
+    loadChildren();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.email, linkedCodes.join(',')]);
+
+  const linkedStudents: LinkedChildProfile[] = useMemo(() => {
+    const byCode = new Map<string, LinkedChildProfile>();
+
+    // Strict local match ONLY against parent's linkedCodes (never fall back to other students)
+    for (const a of accounts) {
+      if (a.role !== 'student' || !a.studentCode) continue;
+      const codeUpper = a.studentCode.trim().toUpperCase();
+      if (!linkedCodes.includes(codeUpper)) continue;
+      byCode.set(codeUpper, {
+        id: a.id,
+        name: a.name,
+        studentCode: codeUpper,
+        batch: a.batch || 'B1-Evening',
+        cefrLevel: a.cefrLevel || 'Intermediate (B1)',
+        course: a.course || 'Spoken English & Fluency',
+        xp: a.xp ?? 200,
+        level: a.level ?? 1,
+        streak: a.streak ?? 1,
+        attendanceRate: a.attendanceRate ?? 100,
+        testMarks: 'Pending',
+        remarks: '',
+      });
+    }
+
+    // Server-verified children always take precedence
+    for (const c of remoteChildren) {
+      if (!c.studentCode) continue;
+      byCode.set(c.studentCode.trim().toUpperCase(), c);
+    }
+
+    return Array.from(byCode.values());
+  }, [accounts, linkedCodes, remoteChildren]);
+
+  useEffect(() => {
+    if (linkedStudents.length === 0) return;
+    const exists = linkedStudents.some((s) => s.studentCode === selectedStudentCode);
+    if (!selectedStudentCode || !exists) {
+      setSelectedStudentCode(linkedStudents[0].studentCode);
+    }
+  }, [linkedStudents, selectedStudentCode]);
+
+  const activeChild: LinkedChildProfile | null =
+    linkedStudents.find((s) => s.studentCode === selectedStudentCode) || linkedStudents[0] || null;
+
+  const handleLinkNewChild = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newStudentCodeInput.trim() || !currentUser) return;
+    const cleanCode = newStudentCodeInput.trim().toUpperCase();
+    if (!cleanCode || !currentUser) return;
 
-    const res = linkChildToParent(currentUser.id, newStudentCodeInput);
-    setLinkMessage({ text: res.message, success: res.success });
-    if (res.success) {
+    setIsLinking(true);
+    setLinkMessage(null);
+
+    try {
+      const res = await fetch('/api/parent/children', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ studentCode: cleanCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok || !data.success) {
+        setLinkMessage({
+          text:
+            data.error ||
+            `Could not verify Student ID "${cleanCode}". Please check the code and try again.`,
+          success: false,
+        });
+        return;
+      }
+
+      const nextCode = String(data.studentCode || cleanCode).toUpperCase();
+      const nextLinked = Array.from(new Set([...linkedCodes, nextCode]));
+
+      useAuthStore.setState((state) => ({
+        currentUser: state.currentUser
+          ? { ...state.currentUser, linkedStudentCodes: nextLinked }
+          : null,
+        accounts: state.accounts.map((acc) =>
+          acc.id === state.currentUser?.id ? { ...acc, linkedStudentCodes: nextLinked } : acc
+        ),
+      }));
+
       setNewStudentCodeInput('');
+      setSelectedStudentCode(nextCode);
+      setLinkMessage({
+        text: data.message || `Successfully linked ${data.studentName || nextCode}.`,
+        success: true,
+      });
+      await loadChildren(nextLinked);
+    } catch {
+      setLinkMessage({ text: 'Unable to link student right now. Please try again.', success: false });
+    } finally {
+      setIsLinking(false);
     }
   };
 
@@ -68,7 +192,7 @@ export default function ParentDashboardPage() {
       <div className="bg-emerald-950 text-white py-2 px-4 sm:px-8 flex items-center justify-between text-xs font-semibold">
         <div className="flex items-center gap-2">
           <HeartHandshake className="w-4 h-4 text-emerald-400" />
-          <span>Parent &amp; Guardian Portal &bull; Welcome, {currentUser?.name || 'Sunita Sharma'} ({currentUser?.relationship || 'Mother'})</span>
+          <span>Parent &amp; Guardian Portal &bull; Welcome, {currentUser?.name || 'Parent'} ({currentUser?.relationship || 'Guardian'})</span>
         </div>
         <button
           onClick={handleLogout}
@@ -99,25 +223,68 @@ export default function ParentDashboardPage() {
           {/* Child Selector Pills (Supports multiple children) */}
           <div className="flex items-center gap-2 bg-emerald-50/80 p-1.5 rounded-2xl border border-emerald-200">
             <span className="text-xs font-bold text-emerald-900 px-2">Viewing Child:</span>
-            {linkedStudents.map((child) => (
-              <button
-                key={child.id}
-                onClick={() => setSelectedStudentCode(child.studentCode!)}
-                className={`px-3 py-1 rounded-xl text-xs font-bold transition-all ${
-                  selectedStudentCode === child.studentCode
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'bg-white text-gray-700 hover:bg-emerald-100'
-                }`}
-              >
-                {child.name} ({child.studentCode})
-              </button>
-            ))}
+            {linkedStudents.length === 0 ? (
+              <span className="px-3 py-1 rounded-xl text-xs font-bold bg-white text-gray-500">
+                {isLoadingChildren ? 'Loading...' : 'None linked'}
+              </span>
+            ) : (
+              linkedStudents.map((child) => (
+                <button
+                  key={child.id}
+                  onClick={() => setSelectedStudentCode(child.studentCode)}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all ${
+                    selectedStudentCode === child.studentCode
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-white text-gray-700 hover:bg-emerald-100'
+                  }`}
+                >
+                  {child.name} ({child.studentCode})
+                </button>
+              ))
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+        {!activeChild ? (
+          <div className="bg-white rounded-3xl p-8 border border-emerald-200 shadow-sm text-center max-w-xl mx-auto space-y-4">
+            <h2 className="text-xl font-black text-gray-900">
+              {isLoadingChildren ? 'Loading your child’s verified profile...' : 'No Child Profile Linked Yet'}
+            </h2>
+            <p className="text-xs sm:text-sm text-gray-600">
+              {isLoadingChildren
+                ? 'Please wait while we fetch your linked student record.'
+                : 'Enter your child’s unique Student ID Code (e.g. FA-STU-107) below to view their attendance, performance, and teacher remarks.'}
+            </p>
+            {!isLoadingChildren && (
+              <form onSubmit={handleLinkNewChild} className="flex gap-2 max-w-sm mx-auto">
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. FA-STU-107"
+                  value={newStudentCodeInput}
+                  onChange={(e) => setNewStudentCodeInput(e.target.value)}
+                  className="flex-1 px-3 py-2 border rounded-xl text-xs font-mono uppercase bg-white"
+                />
+                <button
+                  type="submit"
+                  disabled={isLinking}
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold"
+                >
+                  {isLinking ? 'Linking...' : 'Link Child'}
+                </button>
+              </form>
+            )}
+            {linkMessage && (
+              <p className={`text-xs font-bold ${linkMessage.success ? 'text-emerald-700' : 'text-rose-600'}`}>
+                {linkMessage.text}
+              </p>
+            )}
+          </div>
+        ) : (
+        <>
         {/* Child Profile & Metrics Banner */}
         <div className="bg-gradient-to-r from-emerald-900 via-teal-900 to-indigo-950 rounded-3xl text-white p-6 sm:p-8 shadow-xl">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
@@ -126,15 +293,15 @@ export default function ParentDashboardPage() {
                 Student Profile &bull; Read-Only Parent Oversight
               </span>
               <h2 className="text-2xl sm:text-3xl font-black">
-                {activeChild?.name || 'Rahul Sharma'}
+                {activeChild.name}
               </h2>
               <p className="text-xs sm:text-sm text-emerald-100">
-                Enrolled in <span className="font-bold text-white">{activeChild?.course || 'Spoken English & Fluency'}</span> &bull; Batch: <span className="font-bold text-yellow-300">{activeChild?.batch || 'B1-Evening'}</span>
+                Enrolled in <span className="font-bold text-white">{activeChild.course || 'Spoken English & Fluency'}</span> &bull; Batch: <span className="font-bold text-yellow-300">{activeChild.batch || 'B1-Evening'}</span>
               </p>
               <div className="pt-1 flex items-center gap-3 text-xs text-emerald-200">
-                <span>Student ID: <span className="font-mono font-bold text-white">{activeChild?.studentCode || 'FA-STU-101'}</span></span>
+                <span>Student ID: <span className="font-mono font-bold text-white">{activeChild.studentCode}</span></span>
                 <span>&bull;</span>
-                <span>CEFR Level: <span className="font-bold text-emerald-300">{activeChild?.cefrLevel || 'Intermediate (B1)'}</span></span>
+                <span>CEFR Level: <span className="font-bold text-emerald-300">{activeChild.cefrLevel || 'Intermediate (B1)'}</span></span>
               </div>
             </div>
 
@@ -142,26 +309,26 @@ export default function ParentDashboardPage() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-3.5 text-center">
                 <Flame className="w-5 h-5 text-amber-400 mx-auto mb-1 animate-pulse" />
-                <div className="text-xl font-black">{activeChild?.streak || 7} Days</div>
+                <div className="text-xl font-black">{activeChild.streak ?? 1} Days</div>
                 <div className="text-[10px] uppercase font-bold text-emerald-200">Speaking Streak</div>
               </div>
 
               <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-3.5 text-center">
                 <CalendarCheck className="w-5 h-5 text-emerald-400 mx-auto mb-1" />
-                <div className="text-xl font-black">{activeChild?.attendanceRate || 92}%</div>
+                <div className="text-xl font-black">{activeChild.attendanceRate ?? 100}%</div>
                 <div className="text-[10px] uppercase font-bold text-emerald-200">Attendance</div>
               </div>
 
               <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-3.5 text-center">
                 <FileCheck className="w-5 h-5 text-blue-400 mx-auto mb-1" />
-                <div className="text-xl font-black">88/100</div>
+                <div className="text-xl font-black">{activeChild.testMarks || 'Pending'}</div>
                 <div className="text-[10px] uppercase font-bold text-emerald-200">Latest Test</div>
               </div>
 
               <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-3.5 text-center">
                 <Award className="w-5 h-5 text-yellow-400 mx-auto mb-1" />
-                <div className="text-xl font-black text-yellow-300">{activeChild?.xp || 420} XP</div>
-                <div className="text-[10px] uppercase font-bold text-emerald-200">Rank: Level {activeChild?.level || 4}</div>
+                <div className="text-xl font-black text-yellow-300">{activeChild.xp ?? 200} XP</div>
+                <div className="text-[10px] uppercase font-bold text-emerald-200">Rank: Level {activeChild.level ?? 1}</div>
               </div>
             </div>
           </div>
@@ -183,7 +350,9 @@ export default function ParentDashboardPage() {
                 <span className="text-[11px] text-gray-400">Updated this week</span>
               </div>
               <div className="p-4 bg-purple-50/60 rounded-2xl border border-purple-100 text-xs sm:text-sm text-gray-800 leading-relaxed italic">
-                &ldquo;Outstanding fluency and vocabulary usage during roleplay drills. Rahul shows high confidence when answering spontaneous questions. Ensure he spends 15 minutes daily on the 60-Second Time Bomb game to solidify irregular past verb conjugations.&rdquo;
+                {activeChild.remarks
+                  ? `“${activeChild.remarks}”`
+                  : `Enrolled in ${activeChild.batch || 'B1-Evening'}. Faculty academic remarks for ${activeChild.name} (${activeChild.studentCode}) will appear here once updated by Praveen Sir.`}
               </div>
             </div>
 
@@ -195,7 +364,9 @@ export default function ParentDashboardPage() {
                   <span>AI Speaking Lab Performance (Recent Session)</span>
                 </h3>
                 <span className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
-                  88% Overall Score
+                  {activeChild.testMarks && activeChild.testMarks !== 'Pending'
+                    ? `${activeChild.testMarks} Latest Assessment`
+                    : 'Baseline Active'}
                 </span>
               </div>
 
@@ -328,9 +499,10 @@ export default function ParentDashboardPage() {
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold"
+                  disabled={isLinking}
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold"
                 >
-                  Link
+                  {isLinking ? 'Linking...' : 'Link'}
                 </button>
               </form>
 
@@ -346,10 +518,15 @@ export default function ParentDashboardPage() {
             </div>
           </div>
         </div>
+        </>
+        )}
       </main>
 
       {/* Certificate Modal */}
-      <CertificateModal />
+      <CertificateModal
+        recipientName={activeChild?.name}
+        recipientCefr={activeChild?.cefrLevel}
+      />
 
       {/* Footer */}
       <footer className="w-full bg-white border-t border-indigo-100 py-6 text-xs text-gray-500 mt-auto">

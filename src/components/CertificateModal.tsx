@@ -5,12 +5,19 @@ import { useAppStore } from '@/lib/store';
 import { useAuthStore } from '@/lib/authStore';
 import { X, Printer, Award, CheckCircle } from 'lucide-react';
 
-export default function CertificateModal() {
+interface CertificateModalProps {
+  recipientName?: string;
+  recipientCefr?: string;
+}
+
+export default function CertificateModal({ recipientName, recipientCefr }: CertificateModalProps) {
   const { certificateModalOpen, setCertificateModalOpen, studentName, studentCefr } = useAppStore();
   const { currentUser } = useAuthStore();
 
-  const displayName = currentUser?.name || studentName;
-  const displayCefr = currentUser?.cefrLevel || studentCefr;
+  const displayName =
+    recipientName ||
+    (currentUser?.role === 'parent' ? studentName : currentUser?.name || studentName);
+  const displayCefr = recipientCefr || currentUser?.cefrLevel || studentCefr;
 
   if (!certificateModalOpen) return null;
 

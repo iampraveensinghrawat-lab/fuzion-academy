@@ -60,6 +60,8 @@ export interface AuthState {
   loginWithSync: (emailOrMobile: string, password: string, requiredRole: UserRole) => Promise<{ success: boolean; message: string; user?: UserAccount }>;
   logout: () => void;
   registerStudent: (data: {
+    id?: string;
+    studentCode?: string;
     name: string;
     email: string;
     mobile: string;
@@ -86,6 +88,13 @@ export interface AuthState {
     password: string;
     relationship: 'Father' | 'Mother' | 'Guardian' | 'Other authorised guardian';
     studentCode: string;
+    verifiedStudent?: {
+      id?: string;
+      name: string;
+      studentCode: string;
+      batch?: string;
+      cefrLevel?: string;
+    };
   }) => { success: boolean; message: string; user?: UserAccount };
   approveTeacher: (teacherId: string) => void;
   rejectTeacher: (teacherId: string) => void;
@@ -378,9 +387,26 @@ export const useAuthStore = create<AuthState>()(
           return { success: false, message: 'This email is already registered. Please log in instead.' };
         }
 
-        const newStudentCode = `FA-STU-${Math.floor(100 + Math.random() * 900)}`;
+        let newStudentCode = data.studentCode?.trim().toUpperCase();
+        if (!newStudentCode) {
+          let maxNum = 106;
+          const usedCodes = new Set<string>();
+          for (const a of accounts) {
+            if (a.studentCode) {
+              usedCodes.add(a.studentCode.toUpperCase());
+              const m = /^FA-STU-(\d+)$/i.exec(a.studentCode);
+              if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+            }
+          }
+          let candidateNum = maxNum + 1;
+          while (usedCodes.has(`FA-STU-${candidateNum}`)) {
+            candidateNum++;
+          }
+          newStudentCode = `FA-STU-${candidateNum}`;
+        }
+
         const newStudent: UserAccount = {
-          id: `usr-stu-${Date.now()}`,
+          id: data.id || `usr-stu-${Date.now()}`,
           name: data.name.trim(),
           email: emailLower,
           mobile: data.mobile.trim(),
@@ -478,10 +504,16 @@ export const useAuthStore = create<AuthState>()(
           return { success: false, message: 'An account with this email address already exists.' };
         }
 
-        // Verify Student Code exists
-        const matchedStudent = accounts.find(
+        // Verify Student Code exists (either locally or verified by server API)
+        const localMatch = accounts.find(
           (a) => a.role === 'student' && a.studentCode?.toUpperCase() === cleanCode
         );
+        const verifiedMatch =
+          data.verifiedStudent &&
+          data.verifiedStudent.studentCode?.toUpperCase() === cleanCode
+            ? data.verifiedStudent
+            : undefined;
+        const matchedStudent = localMatch || verifiedMatch;
 
         if (!matchedStudent) {
           return {
@@ -490,6 +522,7 @@ export const useAuthStore = create<AuthState>()(
           };
         }
 
+        const resolvedCode = (matchedStudent.studentCode || cleanCode).toUpperCase();
         const newParent: UserAccount = {
           id: `usr-parent-${Date.now()}`,
           name: data.name.trim(),
@@ -498,7 +531,7 @@ export const useAuthStore = create<AuthState>()(
           role: 'parent',
           status: 'active',
           relationship: data.relationship,
-          linkedStudentCodes: [matchedStudent.studentCode!],
+          linkedStudentCodes: [resolvedCode],
           createdDate: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
         };
 
@@ -507,7 +540,7 @@ export const useAuthStore = create<AuthState>()(
           email: newParent.email,
           role: 'parent',
           action: 'CHILD_LINKED',
-          details: `Parent ${newParent.name} (${newParent.relationship}) linked to student ${matchedStudent.name} (${matchedStudent.studentCode})`,
+          details: `Parent ${newParent.name} (${newParent.relationship}) linked to student ${matchedStudent.name} (${resolvedCode})`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         };
 
@@ -730,7 +763,10 @@ export const useAuthStore = create<AuthState>()(
             studentCode: r.studentCode ?? existing?.studentCode,
             batch: r.batch ?? existing?.batch,
             cefrLevel: r.cefrLevel ?? existing?.cefrLevel,
+            course: r.course ?? existing?.course,
             xp: r.xp ?? existing?.xp,
+            level: r.level ?? existing?.level,
+            streak: r.streak ?? existing?.streak,
             attendanceRate: r.attendanceRate ?? existing?.attendanceRate,
             qualification: r.qualification ?? existing?.qualification,
             experienceYears: r.experienceYears ?? existing?.experienceYears,

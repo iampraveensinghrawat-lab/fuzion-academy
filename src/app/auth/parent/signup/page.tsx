@@ -57,30 +57,54 @@ export default function ParentSignUpPage() {
     setIsLoading(true);
 
     try {
-      // Sync remote students so child studentCode lookup works across devices
-      const uRes = await fetch(`/api/users?t=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
-      if (uRes && uRes.ok) {
-        const uData = await uRes.json().catch(() => ({}));
-        if (Array.isArray(uData.users)) {
-          useAuthStore.getState().syncRemoteAccounts(uData.users, uData.deletedKeys || []);
-        }
+      const cleanCode = studentCode.trim().toUpperCase();
+      if (!cleanCode) {
+        setIsLoading(false);
+        setErrorMessage("Please enter your child's Student ID Code (e.g. FA-STU-103).");
+        return;
       }
 
+      // 1. Verify child's unique Student ID Code against server registry
+      const verifyRes = await fetch(
+        `/api/parent/verify-code?code=${encodeURIComponent(cleanCode)}&t=${Date.now()}`,
+        { cache: 'no-store' }
+      );
+      const verifyData = await verifyRes.json().catch(() => ({}));
+
+      if (!verifyRes.ok || !verifyData.valid || !verifyData.student) {
+        setIsLoading(false);
+        setErrorMessage(
+          verifyData.error ||
+            `No student was found with Student ID "${cleanCode}". Please verify your child's student admission code.`
+        );
+        return;
+      }
+
+      // 2. Register parent locally linked strictly to the verified student
       const res = registerParent({
         name: fullName,
         email,
         mobile,
         password,
         relationship,
-        studentCode,
+        studentCode: verifyData.student.studentCode,
+        verifiedStudent: verifyData.student,
       });
 
       if (res.success && res.user) {
-        await fetch('/api/users', {
+        const userSyncRes = await fetch('/api/users', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(res.user),
-        }).catch(() => {});
+          body: JSON.stringify({ ...res.user, mode: 'signup' }),
+        });
+
+        if (userSyncRes.status === 409) {
+          const dupData = await userSyncRes.json().catch(() => ({}));
+          useAuthStore.getState().logout();
+          setIsLoading(false);
+          setErrorMessage(dupData.error || 'An account with this email address already exists.');
+          return;
+        }
 
         await fetch('/api/auth/login', {
           method: 'POST',

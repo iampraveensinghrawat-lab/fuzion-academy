@@ -141,6 +141,7 @@ const INITIAL_SEED_USERS: SyncedUserRecord[] = [
     email: 'aman.verma@example.com',
     role: 'student',
     status: 'active',
+    studentCode: 'FA-STU-103',
     batch: 'A2-Morning',
     attendance: 85,
     attendanceRate: 85,
@@ -156,6 +157,7 @@ const INITIAL_SEED_USERS: SyncedUserRecord[] = [
     email: 'neha.gupta@example.com',
     role: 'student',
     status: 'active',
+    studentCode: 'FA-STU-104',
     batch: 'B2-Advanced',
     attendance: 98,
     attendanceRate: 98,
@@ -171,6 +173,7 @@ const INITIAL_SEED_USERS: SyncedUserRecord[] = [
     email: 'deepak.kumar@example.com',
     role: 'student',
     status: 'active',
+    studentCode: 'FA-STU-105',
     batch: 'A2-Morning',
     attendance: 88,
     attendanceRate: 88,
@@ -186,6 +189,7 @@ const INITIAL_SEED_USERS: SyncedUserRecord[] = [
     email: 'simran.kaur@example.com',
     role: 'student',
     status: 'active',
+    studentCode: 'FA-STU-106',
     batch: 'IELTS-Batch',
     attendance: 94,
     attendanceRate: 94,
@@ -346,14 +350,117 @@ export async function saveCloudRegistry(
   }
 }
 
+export function allocateUniqueStudentCode(
+  users: SyncedUserRecord[],
+  preferredCode?: string,
+  excludeUserIdOrEmail?: string
+): string {
+  const used = new Set<string>(['FA-STU-101', 'FA-STU-102']);
+  let maxSeq = 106;
+
+  for (const u of users) {
+    if (
+      excludeUserIdOrEmail &&
+      (u.id === excludeUserIdOrEmail || u.email.toLowerCase() === excludeUserIdOrEmail.toLowerCase())
+    ) {
+      continue;
+    }
+    const code = u.studentCode?.trim().toUpperCase();
+    if (code) {
+      used.add(code);
+      const m = code.match(/^FA-STU-(\d+)$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxSeq && n < 90000) maxSeq = n;
+      }
+    }
+  }
+
+  const cleanPreferred = preferredCode?.trim().toUpperCase();
+  if (cleanPreferred && /^FA-STU-\d+$/.test(cleanPreferred) && !used.has(cleanPreferred)) {
+    return cleanPreferred;
+  }
+
+  let candidate = maxSeq + 1;
+  while (used.has(`FA-STU-${candidate}`)) {
+    candidate++;
+  }
+  return `FA-STU-${candidate}`;
+}
+
+function ensureUniqueStudentCodes(users: SyncedUserRecord[]): {
+  users: SyncedUserRecord[];
+  changed: boolean;
+} {
+  const seenCodes = new Set<string>();
+  let changed = false;
+
+  // Reserve primary seed codes first
+  const rahul = users.find((u) => u.email.toLowerCase() === 'student@fuzion.com');
+  if (rahul) {
+    if (rahul.studentCode !== 'FA-STU-101') {
+      rahul.studentCode = 'FA-STU-101';
+      changed = true;
+    }
+    seenCodes.add('FA-STU-101');
+  }
+  const priya = users.find((u) => u.email.toLowerCase() === 'priya@fuzion.com');
+  if (priya) {
+    if (priya.studentCode !== 'FA-STU-102') {
+      priya.studentCode = 'FA-STU-102';
+      changed = true;
+    }
+    seenCodes.add('FA-STU-102');
+  }
+
+  const normalized = users.map((u) => {
+    if (u.role !== 'student') return u;
+    const emailLower = u.email.toLowerCase();
+    if (emailLower === 'student@fuzion.com' || emailLower === 'priya@fuzion.com') {
+      return u;
+    }
+
+    const existingCode = u.studentCode?.trim().toUpperCase();
+    if (existingCode && !seenCodes.has(existingCode)) {
+      seenCodes.add(existingCode);
+      if (u.studentCode !== existingCode) {
+        changed = true;
+        return { ...u, studentCode: existingCode };
+      }
+      return u;
+    }
+
+    // Missing or colliding code -> assign a strictly unique one
+    const nextCode = allocateUniqueStudentCode(users, undefined, u.id);
+    while (seenCodes.has(nextCode)) {
+      // ensure uniqueness against already allocated ones in this pass
+      const num = parseInt(nextCode.replace('FA-STU-', ''), 10) || 107;
+      let bump = num + 1;
+      while (seenCodes.has(`FA-STU-${bump}`)) bump++;
+      seenCodes.add(`FA-STU-${bump}`);
+      changed = true;
+      return { ...u, studentCode: `FA-STU-${bump}` };
+    }
+    seenCodes.add(nextCode);
+    changed = true;
+    return { ...u, studentCode: nextCode };
+  });
+
+  return { users: normalized, changed };
+}
+
 export async function getCloudRegistry(): Promise<CloudSyncPayload & { fromCloud: boolean }> {
   const readResult = await readFromStorage();
 
   if (readResult.status === 'found') {
     const deletedSet = new Set(readResult.data.deletedKeys.map((k) => k.trim()).filter(Boolean));
-    const cleanUsers = filterDeleted(readResult.data.users, deletedSet);
+    const filtered = filterDeleted(readResult.data.users, deletedSet);
+    const { users: cleanUsers, changed } = ensureUniqueStudentCodes(filtered);
     const cleanDeleted = Array.from(deletedSet);
     syncMemoryCache(cleanUsers, cleanDeleted);
+    if (changed) {
+      await saveCloudRegistry(cleanUsers, cleanDeleted);
+    }
     return { users: cleanUsers, deletedKeys: cleanDeleted, fromCloud: true };
   }
 
@@ -394,10 +501,20 @@ export async function upsertCloudUser(
       (u) => u.email.toLowerCase() === emailLower || u.id === user.id
     );
 
-    const savedUser: SyncedUserRecord =
-      idx >= 0
-        ? { ...users[idx], ...user, email: emailLower }
-        : { ...user, email: emailLower };
+    const existingUser = idx >= 0 ? users[idx] : null;
+    const baseUser: SyncedUserRecord = existingUser
+      ? { ...existingUser, ...user, email: emailLower }
+      : { ...user, email: emailLower };
+
+    if (baseUser.role === 'student') {
+      baseUser.studentCode = allocateUniqueStudentCode(
+        users,
+        existingUser?.studentCode || baseUser.studentCode,
+        baseUser.id
+      );
+    }
+
+    const savedUser: SyncedUserRecord = baseUser;
 
     if (idx >= 0) {
       users[idx] = savedUser;

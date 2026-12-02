@@ -109,8 +109,20 @@ export default function StudentSignUpPage() {
         return;
       }
 
+      if (!apiRes.ok) {
+        setIsLoading(false);
+        setErrorMessage(apiData.error || 'Unable to register student account. Please try again.');
+        return;
+      }
+
+      const assignedId = typeof apiData?.student?.id === 'string' ? apiData.student.id : undefined;
+      const assignedCode =
+        typeof apiData?.student?.studentCode === 'string' ? apiData.student.studentCode : undefined;
+
       // 2. Register in local authStore & sync into central appStore immediately
       const res = registerStudent({
+        id: assignedId,
+        studentCode: assignedCode,
         name: fullName,
         email,
         mobile,
@@ -123,7 +135,7 @@ export default function StudentSignUpPage() {
 
       if (res.success && res.user) {
         useAppStore.getState().syncEnrolledStudents([{ ...res.user, status: 'Active' }]);
-        fetch('/api/users', {
+        await fetch('/api/users', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(res.user),
