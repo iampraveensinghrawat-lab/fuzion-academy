@@ -10,6 +10,15 @@ import { supabaseServer } from '@/lib/supabaseServer';
  * Keeps `globalThis` only as an in-process cache when storage is unreachable.
  */
 
+export interface FeePaymentRecord {
+  id: string;
+  title: string;
+  amount: string;
+  date: string;
+  method?: string;
+  status: 'Paid' | 'Unpaid';
+}
+
 export interface SyncedUserRecord {
   id: string;
   name: string;
@@ -29,6 +38,8 @@ export interface SyncedUserRecord {
   attendance?: number;
   testMarks?: string;
   remarks?: string;
+  feeStatus?: 'Paid' | 'Unpaid' | 'Partial';
+  feeHistory?: FeePaymentRecord[];
   qualification?: string;
   experienceYears?: string;
   specialisation?: string;

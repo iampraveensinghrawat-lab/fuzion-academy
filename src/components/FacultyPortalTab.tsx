@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useAppStore, StudentRecord } from '@/lib/store';
+import { useAppStore, StudentRecord, FeePaymentRecord } from '@/lib/store';
 import { useAuthStore } from '@/lib/authStore';
 import { useStudentRealtimeSync } from '@/lib/useStudentRealtimeSync';
 import { supabase } from '@/lib/supabase';
@@ -28,6 +28,7 @@ import {
   Award,
   RefreshCw,
   X,
+  Receipt,
 } from 'lucide-react';
 
 export default function FacultyPortalTab() {
@@ -74,6 +75,19 @@ export default function FacultyPortalTab() {
   const [editMarks, setEditMarks] = useState('');
   const [editRemarks, setEditRemarks] = useState('');
   const [editStatus, setEditStatus] = useState<'Active' | 'Pending' | 'Approved'>('Active');
+  const [editFeeStatus, setEditFeeStatus] = useState<'Paid' | 'Unpaid' | 'Partial'>('Unpaid');
+  const [editFeeHistory, setEditFeeHistory] = useState<FeePaymentRecord[]>([]);
+
+  // Fee Payment History Modal state
+  const [feeModalStudent, setFeeModalStudent] = useState<StudentRecord | null>(null);
+  const [feeDraftStatus, setFeeDraftStatus] = useState<'Paid' | 'Unpaid' | 'Partial'>('Unpaid');
+  const [feeDraftHistory, setFeeDraftHistory] = useState<FeePaymentRecord[]>([]);
+  const [newFeeTitle, setNewFeeTitle] = useState('');
+  const [newFeeAmount, setNewFeeAmount] = useState('');
+  const [newFeeMethod, setNewFeeMethod] = useState('UPI');
+  const [newFeeEntryStatus, setNewFeeEntryStatus] = useState<'Paid' | 'Unpaid'>('Paid');
+  const [newFeeDate, setNewFeeDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [savingFeeModal, setSavingFeeModal] = useState(false);
 
   const handleDeleteStudent = async (std: StudentRecord) => {
     deleteStudent(std.id);
@@ -768,6 +782,8 @@ export default function FacultyPortalTab() {
     testMarks: string;
     remarks: string;
     status?: 'Active' | 'Pending' | 'Approved';
+    feeStatus?: 'Paid' | 'Unpaid' | 'Partial';
+    feeHistory?: FeePaymentRecord[];
   }) => {
     const slug = student.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '.') || 'student';
     const email = student.email?.trim().toLowerCase() || `${slug}.${student.id}@student.fuzion.com`;
@@ -775,6 +791,7 @@ export default function FacultyPortalTab() {
       await fetch('/api/students', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
           id: student.id,
           name: student.name,
@@ -788,6 +805,8 @@ export default function FacultyPortalTab() {
           testMarks: student.testMarks,
           remarks: student.remarks,
           status: student.status || 'Active',
+          feeStatus: student.feeStatus,
+          feeHistory: student.feeHistory,
         }),
       });
     } catch (err) {
@@ -832,6 +851,8 @@ export default function FacultyPortalTab() {
     setEditMarks(std.testMarks);
     setEditRemarks(std.remarks);
     setEditStatus(std.status || 'Active');
+    setEditFeeStatus(std.feeStatus || 'Unpaid');
+    setEditFeeHistory(Array.isArray(std.feeHistory) ? std.feeHistory : []);
   };
 
   const handleSaveEdit = async (id: string) => {
@@ -840,6 +861,8 @@ export default function FacultyPortalTab() {
       testMarks: editMarks,
       remarks: editRemarks,
       status: editStatus,
+      feeStatus: editFeeStatus,
+      feeHistory: editFeeHistory,
     });
     setEditingStudentId(null);
 
@@ -849,7 +872,95 @@ export default function FacultyPortalTab() {
         testMarks: editMarks,
         remarks: editRemarks,
         status: editStatus,
+        feeStatus: editFeeStatus,
+        feeHistory: editFeeHistory,
       });
+    }
+  };
+
+  const openFeeHistoryModal = (std: StudentRecord) => {
+    setFeeModalStudent(std);
+    setFeeDraftStatus(
+      editingStudentId === std.id ? editFeeStatus : std.feeStatus || 'Unpaid'
+    );
+    setFeeDraftHistory(
+      editingStudentId === std.id
+        ? [...editFeeHistory]
+        : Array.isArray(std.feeHistory)
+        ? [...std.feeHistory]
+        : []
+    );
+    setNewFeeTitle('');
+    setNewFeeAmount('');
+    setNewFeeMethod('UPI');
+    setNewFeeEntryStatus('Paid');
+  };
+
+  const handleAddFeeEntry = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFeeTitle.trim() || !newFeeAmount.trim()) return;
+    const rawAmount = newFeeAmount.trim();
+    const formattedAmount = rawAmount.startsWith('₹') ? rawAmount : `₹${rawAmount}`;
+    const formattedDate = newFeeDate
+      ? new Date(`${newFeeDate}T00:00:00`).toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        })
+      : new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+
+    const entry: FeePaymentRecord = {
+      id: `fee-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: newFeeTitle.trim(),
+      amount: formattedAmount,
+      date: formattedDate,
+      method: newFeeMethod,
+      status: newFeeEntryStatus,
+    };
+
+    const nextHistory = [entry, ...feeDraftHistory];
+    setFeeDraftHistory(nextHistory);
+
+    // Helpful automatic overall fee status suggestion
+    const allPaid = nextHistory.length > 0 && nextHistory.every((item) => item.status === 'Paid');
+    const anyPaid = nextHistory.some((item) => item.status === 'Paid');
+    setFeeDraftStatus(allPaid ? 'Paid' : anyPaid ? 'Partial' : 'Unpaid');
+
+    setNewFeeTitle('');
+    setNewFeeAmount('');
+  };
+
+  const handleSaveFeeModal = async () => {
+    if (!feeModalStudent) return;
+    setSavingFeeModal(true);
+
+    updateStudent(feeModalStudent.id, {
+      feeStatus: feeDraftStatus,
+      feeHistory: feeDraftHistory,
+    });
+
+    if (editingStudentId === feeModalStudent.id) {
+      setEditFeeStatus(feeDraftStatus);
+      setEditFeeHistory(feeDraftHistory);
+    }
+
+    try {
+      await fetch('/api/students', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          id: feeModalStudent.id,
+          email: feeModalStudent.email,
+          feeStatus: feeDraftStatus,
+          feeHistory: feeDraftHistory,
+        }),
+      });
+    } catch (err) {
+      console.warn('Fee update notice:', err);
+    } finally {
+      setSavingFeeModal(false);
+      setFeeModalStudent(null);
     }
   };
 
@@ -1129,6 +1240,7 @@ export default function FacultyPortalTab() {
                   <th className="py-3 px-4">Attendance</th>
                   <th className="py-3 px-4">Test Marks</th>
                   <th className="py-3 px-4">XP</th>
+                  <th className="py-3 px-4">Fees</th>
                   <th className="py-3 px-4 min-w-[260px]">Teacher Remarks</th>
                   <th className="py-3 px-4 text-center">Actions</th>
                 </tr>
@@ -1136,7 +1248,7 @@ export default function FacultyPortalTab() {
               <tbody className="divide-y divide-gray-100 font-medium">
                 {!studentsHydrated && filteredStudents.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-10 px-4 text-center text-gray-500">
+                    <td colSpan={9} className="py-10 px-4 text-center text-gray-500">
                       <div className="inline-flex items-center gap-2 font-semibold">
                         <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
                         <span>Loading live student records...</span>
@@ -1145,7 +1257,7 @@ export default function FacultyPortalTab() {
                   </tr>
                 ) : filteredStudents.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-10 px-4 text-center text-gray-500 font-semibold">
+                    <td colSpan={9} className="py-10 px-4 text-center text-gray-500 font-semibold">
                       No matching student records found.
                     </td>
                   </tr>
@@ -1229,6 +1341,57 @@ export default function FacultyPortalTab() {
                       {/* XP */}
                       <td className="py-3.5 px-4">
                         <span className="text-indigo-600 font-black">{std.xp} XP</span>
+                      </td>
+
+                      {/* Fees (Status + Payment History Modal trigger) */}
+                      <td className="py-3.5 px-4">
+                        {isEditing ? (
+                          <div className="space-y-1.5 min-w-[115px]">
+                            <select
+                              value={editFeeStatus}
+                              onChange={(e) =>
+                                setEditFeeStatus(e.target.value as 'Paid' | 'Unpaid' | 'Partial')
+                              }
+                              className="w-full p-1 border rounded text-[11px] font-bold bg-white"
+                            >
+                              <option value="Paid">Paid</option>
+                              <option value="Unpaid">Unpaid</option>
+                              <option value="Partial">Partial</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => openFeeHistoryModal(std)}
+                              className="w-full px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-[10px] border border-emerald-200 flex items-center justify-center gap-1"
+                            >
+                              <Receipt className="w-3 h-3" />
+                              <span>History ({editFeeHistory.length})</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openFeeHistoryModal(std)}
+                            className="inline-flex flex-col items-start gap-0.5 text-left group"
+                            title="Click to manage fee status & payment history"
+                          >
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                                std.feeStatus === 'Paid'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : std.feeStatus === 'Partial'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-rose-100 text-rose-700'
+                              }`}
+                            >
+                              {std.feeStatus || 'Unpaid'}
+                            </span>
+                            <span className="text-[10px] text-indigo-600 group-hover:underline font-semibold">
+                              {(std.feeHistory?.length || 0) > 0
+                                ? `${std.feeHistory!.length} receipts`
+                                : '+ Add fee record'}
+                            </span>
+                          </button>
+                        )}
                       </td>
 
                       {/* Remarks */}
@@ -2504,6 +2667,200 @@ export default function FacultyPortalTab() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manage Student Fee Status & Payment History Modal */}
+      {feeModalStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-xl p-6 sm:p-8 space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-gray-900">
+                    Fee Status &amp; Payment History
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    {feeModalStudent.name}{' '}
+                    {feeModalStudent.studentCode ? `(${feeModalStudent.studentCode})` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFeeModalStudent(null)}
+                className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-400"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Overall Status Control */}
+            <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-extrabold text-gray-800">Overall Fee Status</p>
+                <p className="text-[11px] text-gray-500">
+                  Visible immediately on both Student Profile and Parent Portal.
+                </p>
+              </div>
+              <select
+                value={feeDraftStatus}
+                onChange={(e) =>
+                  setFeeDraftStatus(e.target.value as 'Paid' | 'Unpaid' | 'Partial')
+                }
+                className="px-3 py-2 rounded-xl border border-indigo-200 text-xs font-bold bg-white"
+              >
+                <option value="Paid">Paid</option>
+                <option value="Partial">Partial</option>
+                <option value="Unpaid">Unpaid</option>
+              </select>
+            </div>
+
+            {/* Add Installment / Payment Form */}
+            <form
+              onSubmit={handleAddFeeEntry}
+              className="p-4 bg-indigo-50/70 rounded-2xl border border-indigo-200 space-y-3"
+            >
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-950">
+                Add Fee Installment / Payment Entry
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  placeholder="Title (e.g. Monthly Tuition - Dec 2026)"
+                  value={newFeeTitle}
+                  onChange={(e) => setNewFeeTitle(e.target.value)}
+                  className="p-2 rounded-xl border border-indigo-200 text-xs bg-white"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Amount (e.g. 3500)"
+                  value={newFeeAmount}
+                  onChange={(e) => setNewFeeAmount(e.target.value)}
+                  className="p-2 rounded-xl border border-indigo-200 text-xs bg-white"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={newFeeEntryStatus}
+                    onChange={(e) => setNewFeeEntryStatus(e.target.value as 'Paid' | 'Unpaid')}
+                    className="p-2 rounded-xl border border-indigo-200 text-xs bg-white font-semibold"
+                  >
+                    <option value="Paid">Paid</option>
+                    <option value="Unpaid">Unpaid</option>
+                  </select>
+                  <select
+                    value={newFeeMethod}
+                    onChange={(e) => setNewFeeMethod(e.target.value)}
+                    className="p-2 rounded-xl border border-indigo-200 text-xs bg-white font-semibold"
+                  >
+                    <option value="UPI">UPI</option>
+                    <option value="Cash">Cash</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Due">Due</option>
+                  </select>
+                </div>
+                <input
+                  type="date"
+                  value={newFeeDate}
+                  onChange={(e) => setNewFeeDate(e.target.value)}
+                  className="p-2 rounded-xl border border-indigo-200 text-xs bg-white"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Entry to History</span>
+              </button>
+            </form>
+
+            {/* Existing History Entries */}
+            <div className="space-y-2">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-gray-500">
+                Payment History Entries ({feeDraftHistory.length})
+              </p>
+              {feeDraftHistory.length === 0 ? (
+                <p className="text-xs text-gray-500 p-4 rounded-xl border border-dashed text-center">
+                  No fee payment entries recorded yet.
+                </p>
+              ) : (
+                feeDraftHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-3 bg-gray-50 border border-gray-200 rounded-2xl flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold text-gray-900">{item.title}</p>
+                      <p className="text-[11px] text-gray-500">
+                        {item.status === 'Paid' ? 'Paid on' : 'Due'} {item.date}
+                        {item.method ? ` • ${item.method}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = feeDraftHistory.map((row) =>
+                            row.id === item.id
+                              ? { ...row, status: (row.status === 'Paid' ? 'Unpaid' : 'Paid') as 'Paid' | 'Unpaid' }
+                              : row
+                          );
+                          setFeeDraftHistory(updated);
+                        }}
+                        className={`font-black px-2.5 py-1 rounded-lg text-[11px] ${
+                          item.status === 'Paid'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-rose-100 text-rose-700'
+                        }`}
+                        title="Click to toggle Paid / Unpaid"
+                      >
+                        {item.amount} ({item.status})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFeeDraftHistory(feeDraftHistory.filter((row) => row.id !== item.id))
+                        }
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
+                        title="Delete entry"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+              <button
+                type="button"
+                onClick={() => setFeeModalStudent(null)}
+                className="px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 rounded-xl"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingFeeModal}
+                onClick={handleSaveFeeModal}
+                className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 flex items-center gap-1.5"
+              >
+                {savingFeeModal ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>{savingFeeModal ? 'Saving...' : 'Save Fee Status & History'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -51,6 +51,8 @@ export async function GET(req: NextRequest) {
         streak: s.streak ?? 1,
         attendanceRate: s.attendanceRate ?? s.attendance ?? 100,
         testMarks: s.testMarks || 'Pending',
+        feeStatus: s.feeStatus || 'Unpaid',
+        feeHistory: Array.isArray(s.feeHistory) ? s.feeHistory : [],
         remarks:
           s.remarks ||
           `${s.name} is actively progressing in ${s.batch || 'B1-Evening'}. Encourage daily speaking practice and interactive games.`,

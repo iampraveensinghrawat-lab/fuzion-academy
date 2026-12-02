@@ -3,11 +3,15 @@
 import React, { useState, useEffect } from 'react';
 import { STUDY_MATERIALS, StudyMaterial } from '@/lib/materialsData';
 import { useAppStore } from '@/lib/store';
+import { useAuthStore } from '@/lib/authStore';
 import { supabase } from '@/lib/supabase';
 import { FileText, Download, Eye, Search, Filter, X, Sparkles, Upload, Plus, CheckCircle, ExternalLink, Trash2, RefreshCw, Loader2 } from 'lucide-react';
 
 export default function MaterialsTab() {
   const { customMaterials, currentRole, setActiveTab, addMaterial, deleteMaterial, updateMaterial, deletedMaterialIds } = useAppStore();
+  const { currentUser } = useAuthStore();
+  const activeRole = currentUser?.role || currentRole;
+  const isStaff = activeRole === 'teacher' || activeRole === 'admin';
   const [cloudMaterials, setCloudMaterials] = useState<StudyMaterial[]>([]);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedLevel, setSelectedLevel] = useState('All');
@@ -343,13 +347,15 @@ export default function MaterialsTab() {
               />
             </div>
 
-            <button
-              onClick={() => setIsUploadModalOpen(true)}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload PDF</span>
-            </button>
+            {isStaff && (
+              <button
+                onClick={() => setIsUploadModalOpen(true)}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload PDF</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -445,7 +451,7 @@ export default function MaterialsTab() {
               </a>
 
               {/* Teacher Management: Replace & Delete */}
-              {(currentRole === 'teacher' || currentRole === 'admin') && (
+              {isStaff && (
                 <>
                   <button
                     onClick={() => openReplaceModal(mat)}
@@ -551,8 +557,8 @@ export default function MaterialsTab() {
         </div>
       )}
 
-      {/* 4. Upload PDF Modal */}
-      {isUploadModalOpen && (
+      {/* 4. Upload PDF Modal (Faculty / Admin only) */}
+      {isStaff && isUploadModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in">
           <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 sm:p-8 space-y-5">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">

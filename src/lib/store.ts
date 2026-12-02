@@ -15,6 +15,15 @@ export interface NotificationItem {
   read: boolean;
 }
 
+export interface FeePaymentRecord {
+  id: string;
+  title: string;
+  amount: string;
+  date: string;
+  method?: string;
+  status: 'Paid' | 'Unpaid';
+}
+
 export interface StudentRecord {
   id: string;
   name: string;
@@ -29,6 +38,8 @@ export interface StudentRecord {
   phone?: string;
   studentCode?: string;
   cefrLevel?: string;
+  feeStatus?: 'Paid' | 'Unpaid' | 'Partial';
+  feeHistory?: FeePaymentRecord[];
 }
 
 function deduplicateStudentRecords(list: StudentRecord[]): StudentRecord[] {
@@ -151,6 +162,8 @@ export interface AppState {
       testMarks?: string;
       remarks?: string;
       status?: string;
+      feeStatus?: 'Paid' | 'Unpaid' | 'Partial';
+      feeHistory?: FeePaymentRecord[];
     }>,
     remoteDeletedKeys?: string[]
   ) => void;
@@ -170,6 +183,8 @@ export interface AppState {
       testMarks?: string;
       remarks?: string;
       status?: string;
+      feeStatus?: 'Paid' | 'Unpaid' | 'Partial';
+      feeHistory?: FeePaymentRecord[];
     }>,
     remoteDeletedKeys?: string[]
   ) => void;
@@ -369,6 +384,8 @@ export const useAppStore = create<AppState>()(
             status: normalizedStatus,
             cefrLevel: u.cefrLevel || existing?.cefrLevel || 'B1 Intermediate',
             remarks: u.remarks ?? existing?.remarks ?? 'Newly enrolled student. Ready for interactive speaking & grammar drills.',
+            feeStatus: u.feeStatus ?? existing?.feeStatus ?? 'Unpaid',
+            feeHistory: Array.isArray(u.feeHistory) ? u.feeHistory : existing?.feeHistory ?? [],
           });
         }
 

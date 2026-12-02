@@ -1,17 +1,13 @@
 'use client';
 
-import React, { useState } from 'react';
-import { useAppStore } from '@/lib/store';
+import React, { useEffect, useState } from 'react';
+import { useAppStore, FeePaymentRecord } from '@/lib/store';
 import { useAuthStore } from '@/lib/authStore';
 import {
   Award,
   Download,
   Eye,
-  Calendar,
-  CheckCircle,
   Receipt,
-  User,
-  ShieldCheck,
   Edit3,
 } from 'lucide-react';
 
@@ -36,8 +32,84 @@ export default function ProfileCertificatesTab() {
     .toUpperCase();
 
   const [isEditingContact, setIsEditingContact] = useState(false);
-  const [phone, setPhone] = useState(currentUser?.mobile || '+91 95827 74387');
-  const [email, setEmail] = useState(currentUser?.email || 'rahul.sharma@fuzionacademy.com');
+  const [phone, setPhone] = useState(currentUser?.mobile || '');
+  const [email, setEmail] = useState(currentUser?.email || '');
+  const [feeStatus, setFeeStatus] = useState<'Paid' | 'Unpaid' | 'Partial'>('Unpaid');
+  const [feeHistory, setFeeHistory] = useState<FeePaymentRecord[]>([]);
+  const [liveAttendance, setLiveAttendance] = useState<number>(
+    currentUser?.attendanceRate ?? studentAttendance
+  );
+  const [liveCefr, setLiveCefr] = useState<string>(currentUser?.cefrLevel || studentCefr);
+
+  useEffect(() => {
+    if (currentUser?.mobile) setPhone(currentUser.mobile);
+    if (currentUser?.email) setEmail(currentUser.email);
+    if (currentUser?.cefrLevel) setLiveCefr(currentUser.cefrLevel);
+    if (typeof currentUser?.attendanceRate === 'number') {
+      setLiveAttendance(currentUser.attendanceRate);
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser?.email && !currentUser?.studentCode) return;
+    let active = true;
+
+    const loadProfileFees = () => {
+      fetch(`/api/students?t=${Date.now()}`, { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!active || !data || !Array.isArray(data.students)) return;
+          const matched = data.students.find(
+            (s: any) =>
+              (currentUser?.studentCode &&
+                s.studentCode?.toUpperCase() === currentUser.studentCode.toUpperCase()) ||
+              (currentUser?.email && s.email?.toLowerCase() === currentUser.email.toLowerCase()) ||
+              s.id === currentUser?.id
+          );
+          if (matched) {
+            if (matched.feeStatus === 'Paid' || matched.feeStatus === 'Partial' || matched.feeStatus === 'Unpaid') {
+              setFeeStatus(matched.feeStatus);
+            }
+            if (Array.isArray(matched.feeHistory)) {
+              setFeeHistory(matched.feeHistory);
+            }
+            if (typeof matched.attendanceRate === 'number') {
+              setLiveAttendance(matched.attendanceRate);
+            }
+            if (matched.cefrLevel) {
+              setLiveCefr(matched.cefrLevel);
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    loadProfileFees();
+    const onFocus = () => loadProfileFees();
+    window.addEventListener('focus', onFocus);
+    const interval = setInterval(loadProfileFees, 15000);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      clearInterval(interval);
+    };
+  }, [currentUser?.id, currentUser?.email, currentUser?.studentCode]);
+
+  const handleToggleContactEdit = async () => {
+    if (isEditingContact && currentUser) {
+      await fetch('/api/students', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          id: currentUser.id,
+          email: currentUser.email,
+          mobile: phone,
+        }),
+      }).catch(() => {});
+    }
+    setIsEditingContact(!isEditingContact);
+  };
 
   return (
     <div className="space-y-6 animate-fade-in pb-16">
@@ -63,29 +135,39 @@ export default function ProfileCertificatesTab() {
           <div className="space-y-3.5 text-xs text-left">
             <div className="flex items-center justify-between">
               <span className="text-gray-500 font-medium">Admission Date:</span>
-              <span className="font-bold text-gray-800">15 Jan 2026</span>
+              <span className="font-bold text-gray-800">
+                {currentUser?.createdDate || 'Active Member'}
+              </span>
             </div>
 
             <div className="flex items-center justify-between">
               <span className="text-gray-500 font-medium">CEFR Level:</span>
-              <span className="font-bold text-emerald-600">{studentCefr}</span>
+              <span className="font-bold text-emerald-600">{liveCefr}</span>
             </div>
 
             <div className="flex items-center justify-between">
               <span className="text-gray-500 font-medium">Attendance Rate:</span>
-              <span className="font-bold text-gray-900">{studentAttendance}%</span>
+              <span className="font-bold text-gray-900">{liveAttendance}%</span>
             </div>
 
             <div className="flex items-center justify-between">
               <span className="text-gray-500 font-medium">Fee Status:</span>
-              <span className="font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
-                Fully Paid
+              <span
+                className={`font-bold px-2.5 py-0.5 rounded-full ${
+                  feeStatus === 'Paid'
+                    ? 'text-emerald-700 bg-emerald-50'
+                    : feeStatus === 'Partial'
+                    ? 'text-amber-700 bg-amber-50'
+                    : 'text-rose-700 bg-rose-50'
+                }`}
+              >
+                {feeStatus}
               </span>
             </div>
 
             <div className="flex items-center justify-between">
               <span className="text-gray-500 font-medium">Contact Phone:</span>
-              <span className="font-semibold text-gray-700">{phone}</span>
+              <span className="font-semibold text-gray-700">{phone || 'Not provided'}</span>
             </div>
 
             <div className="flex items-center justify-between">
@@ -97,7 +179,7 @@ export default function ProfileCertificatesTab() {
           {/* Edit Contact Info button */}
           <div className="mt-8">
             <button
-              onClick={() => setIsEditingContact(!isEditingContact)}
+              onClick={handleToggleContactEdit}
               className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md transition-colors flex items-center justify-center gap-2"
             >
               <Edit3 className="w-3.5 h-3.5" />
@@ -174,33 +256,58 @@ export default function ProfileCertificatesTab() {
 
           {/* 2. Fee Payment History Box */}
           <div className="bg-white rounded-3xl p-6 sm:p-8 border border-indigo-100 shadow-sm space-y-4">
-            <div className="flex items-center gap-2">
-              <Receipt className="w-5 h-5 text-emerald-600" />
-              <h2 className="text-base sm:text-lg font-black text-gray-900">
-                Fee Payment History
-              </h2>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-5 h-5 text-emerald-600" />
+                <h2 className="text-base sm:text-lg font-black text-gray-900">
+                  Fee Payment History
+                </h2>
+              </div>
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-bold ${
+                  feeStatus === 'Paid'
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : feeStatus === 'Partial'
+                    ? 'bg-amber-100 text-amber-700'
+                    : 'bg-rose-100 text-rose-700'
+                }`}
+              >
+                Status: {feeStatus}
+              </span>
             </div>
 
             <div className="space-y-3">
-              <div className="p-4 bg-gray-50/80 border border-gray-100 rounded-2xl flex items-center justify-between">
-                <div>
-                  <h4 className="font-bold text-xs sm:text-sm text-gray-900">
-                    Installment 1 - Advance
-                  </h4>
-                  <p className="text-[11px] text-gray-500 mt-0.5">Paid on 15 Jan 2026 &bull; UPI</p>
+              {feeHistory.length === 0 ? (
+                <div className="p-4 bg-gray-50/80 border border-dashed border-gray-200 rounded-2xl text-xs text-gray-500 text-center">
+                  No fee payment entries updated yet. Please contact Fuzion Academy faculty or helpline 9582774387 for receipts.
                 </div>
-                <span className="font-black text-sm text-emerald-600">₹4,500 (Paid)</span>
-              </div>
-
-              <div className="p-4 bg-gray-50/80 border border-gray-100 rounded-2xl flex items-center justify-between">
-                <div>
-                  <h4 className="font-bold text-xs sm:text-sm text-gray-900">
-                    Installment 2 - Final
-                  </h4>
-                  <p className="text-[11px] text-gray-500 mt-0.5">Due on 15 Mar 2026</p>
-                </div>
-                <span className="font-black text-sm text-emerald-600">₹3,500 (Paid)</span>
-              </div>
+              ) : (
+                feeHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-4 bg-gray-50/80 border border-gray-100 rounded-2xl flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <h4 className="font-bold text-xs sm:text-sm text-gray-900">
+                        {item.title}
+                      </h4>
+                      <p className="text-[11px] text-gray-500 mt-0.5">
+                        {item.status === 'Paid' ? 'Paid on' : 'Due'} {item.date}
+                        {item.method ? ` • ${item.method}` : ''}
+                      </p>
+                    </div>
+                    <span
+                      className={`font-black text-xs sm:text-sm px-2.5 py-1 rounded-lg ${
+                        item.status === 'Paid'
+                          ? 'text-emerald-700 bg-emerald-50'
+                          : 'text-rose-700 bg-rose-50'
+                      }`}
+                    >
+                      {item.amount} ({item.status})
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

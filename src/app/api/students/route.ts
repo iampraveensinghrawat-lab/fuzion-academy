@@ -22,6 +22,40 @@ function normalizeStudentStatus(status?: string): 'Active' | 'Pending' | 'Approv
   return 'Active';
 }
 
+function normalizeFeeHistory(raw: unknown) {
+  if (!Array.isArray(raw)) return undefined;
+  return raw
+    .slice(0, 50)
+    .map((entry: any, idx: number) => ({
+      id:
+        typeof entry?.id === 'string' && entry.id.trim()
+          ? entry.id.trim().slice(0, 60)
+          : `fee-${Date.now()}-${idx}`,
+      title:
+        typeof entry?.title === 'string' && entry.title.trim()
+          ? entry.title.trim().slice(0, 120)
+          : 'Tuition Installment',
+      amount:
+        typeof entry?.amount === 'string' && entry.amount.trim()
+          ? entry.amount.trim().slice(0, 40)
+          : '₹0',
+      date:
+        typeof entry?.date === 'string' && entry.date.trim()
+          ? entry.date.trim().slice(0, 40)
+          : new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      method:
+        typeof entry?.method === 'string' && entry.method.trim()
+          ? entry.method.trim().slice(0, 40)
+          : 'UPI',
+      status: (entry?.status === 'Unpaid' ? 'Unpaid' : 'Paid') as 'Paid' | 'Unpaid',
+    }));
+}
+
+function normalizeFeeStatus(raw: unknown): 'Paid' | 'Unpaid' | 'Partial' | undefined {
+  if (raw === 'Paid' || raw === 'Unpaid' || raw === 'Partial') return raw;
+  return undefined;
+}
+
 function mapCloudStudent(u: SyncedUserRecord) {
   const attendance = typeof u.attendance === 'number' ? u.attendance : u.attendanceRate ?? 100;
   return {
@@ -38,6 +72,8 @@ function mapCloudStudent(u: SyncedUserRecord) {
     attendance,
     testMarks: u.testMarks || 'Pending',
     remarks: u.remarks || '',
+    feeStatus: u.feeStatus || 'Unpaid',
+    feeHistory: Array.isArray(u.feeHistory) ? u.feeHistory : [],
     status: normalizeStudentStatus(u.status),
   };
 }
@@ -186,6 +222,8 @@ export async function POST(req: NextRequest) {
           : undefined,
       remarks:
         !isSignup && typeof body.remarks === 'string' ? body.remarks.trim().slice(0, 500) : undefined,
+      feeStatus: !isSignup ? normalizeFeeStatus(body.feeStatus) : 'Unpaid',
+      feeHistory: !isSignup ? normalizeFeeHistory(body.feeHistory) : undefined,
       status: isSignup
         ? 'Active'
         : body.status === 'Pending' || body.status === 'Approved' || body.status === 'Active'
@@ -275,6 +313,14 @@ export async function PATCH(req: NextRequest) {
       }
       if (typeof body.status === 'string' && body.status.trim()) {
         updates.status = body.status.trim();
+      }
+      const nextFeeStatus = normalizeFeeStatus(body.feeStatus);
+      if (nextFeeStatus) {
+        updates.feeStatus = nextFeeStatus;
+      }
+      const nextFeeHistory = normalizeFeeHistory(body.feeHistory);
+      if (nextFeeHistory !== undefined) {
+        updates.feeHistory = nextFeeHistory;
       }
       if (typeof body.xp === 'number' && Number.isFinite(body.xp)) {
         updates.xp = body.xp;

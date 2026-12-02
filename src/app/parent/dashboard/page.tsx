@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/lib/authStore';
-import { useAppStore } from '@/lib/store';
+import { useAppStore, FeePaymentRecord } from '@/lib/store';
 import CertificateModal from '@/components/CertificateModal';
 import {
   Award,
@@ -20,6 +20,7 @@ import {
   Plus,
   HeartHandshake,
   Download,
+  Receipt,
 } from 'lucide-react';
 
 interface LinkedChildProfile {
@@ -35,6 +36,8 @@ interface LinkedChildProfile {
   attendanceRate: number;
   testMarks: string;
   remarks: string;
+  feeStatus?: 'Paid' | 'Unpaid' | 'Partial';
+  feeHistory?: FeePaymentRecord[];
 }
 
 export default function ParentDashboardPage() {
@@ -337,10 +340,25 @@ export default function ParentDashboardPage() {
               <p className="text-xs sm:text-sm text-emerald-100">
                 Enrolled in <span className="font-bold text-white">{activeChild.course || 'Spoken English & Fluency'}</span> &bull; Batch: <span className="font-bold text-yellow-300">{activeChild.batch || 'B1-Evening'}</span>
               </p>
-              <div className="pt-1 flex items-center gap-3 text-xs text-emerald-200">
+              <div className="pt-1 flex flex-wrap items-center gap-3 text-xs text-emerald-200">
                 <span>Student ID: <span className="font-mono font-bold text-white">{activeChild.studentCode}</span></span>
                 <span>&bull;</span>
                 <span>CEFR Level: <span className="font-bold text-emerald-300">{activeChild.cefrLevel || 'Intermediate (B1)'}</span></span>
+                <span>&bull;</span>
+                <span>
+                  Fee Status:{' '}
+                  <span
+                    className={`inline-block px-2 py-0.5 rounded-full font-bold ${
+                      activeChild.feeStatus === 'Paid'
+                        ? 'bg-emerald-500/25 text-emerald-200'
+                        : activeChild.feeStatus === 'Partial'
+                        ? 'bg-amber-500/25 text-amber-200'
+                        : 'bg-rose-500/30 text-rose-200'
+                    }`}
+                  >
+                    {activeChild.feeStatus || 'Unpaid'}
+                  </span>
+                </span>
               </div>
             </div>
 
@@ -539,6 +557,59 @@ export default function ParentDashboardPage() {
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Fee Status & Payment History */}
+            <div className="bg-white rounded-3xl p-6 border border-emerald-100 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-extrabold text-sm text-gray-900 flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-emerald-600" />
+                  <span>Fee Status &amp; Payment History</span>
+                </h3>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                    activeChild.feeStatus === 'Paid'
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : activeChild.feeStatus === 'Partial'
+                      ? 'bg-amber-100 text-amber-700'
+                      : 'bg-rose-100 text-rose-700'
+                  }`}
+                >
+                  {activeChild.feeStatus || 'Unpaid'}
+                </span>
+              </div>
+
+              {!activeChild.feeHistory || activeChild.feeHistory.length === 0 ? (
+                <p className="text-xs text-gray-500 py-2">
+                  No fee payment entries recorded yet for {activeChild.name}.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {activeChild.feeHistory.map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-3 bg-gray-50 border border-gray-200 rounded-2xl flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold text-gray-900">{item.title}</p>
+                        <p className="text-[11px] text-gray-500">
+                          {item.status === 'Paid' ? 'Paid on' : 'Due'} {item.date}
+                          {item.method ? ` • ${item.method}` : ''}
+                        </p>
+                      </div>
+                      <span
+                        className={`font-black px-2.5 py-1 rounded-lg text-[11px] shrink-0 ${
+                          item.status === 'Paid'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-rose-100 text-rose-700'
+                        }`}
+                      >
+                        {item.amount} ({item.status})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Link Another Child Form */}
