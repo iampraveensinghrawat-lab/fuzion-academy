@@ -42,10 +42,13 @@ export async function POST(req: Request) {
     }
 
     if (!isEmailDeliveryConfigured()) {
+      console.error(
+        '[forgot-password] Mail transport not configured: set GMAIL_USER & GMAIL_APP_PASSWORD (or RESEND_API_KEY) in environment variables.'
+      );
       return NextResponse.json(
         {
           error:
-            'Email delivery is not configured yet on the server. Administrator must set GMAIL_USER & GMAIL_APP_PASSWORD (or RESEND_API_KEY / SMTP_HOST) in Vercel Environment Variables to send Gmail reset links.',
+            'Automated password reset emails are currently unavailable while email service setup is pending. Please contact Fuzion Academy Helpline at 9582774387 for instant assistance.',
           needsEmailConfig: true,
         },
         { status: 503 }
