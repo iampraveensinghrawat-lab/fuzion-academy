@@ -122,6 +122,7 @@ export async function middleware(req: NextRequest) {
     tier = 'auth';
   } else if (
     pathname.startsWith('/api/quizzes') ||
+    pathname.startsWith('/api/homework') ||
     pathname.startsWith('/api/speaking-evaluate') ||
     pathname.startsWith('/api/parent/') ||
     pathname.endsWith('-upload')

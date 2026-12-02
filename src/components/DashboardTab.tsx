@@ -47,6 +47,10 @@ export default function DashboardTab() {
   const displayAttendance = currentUser?.attendanceRate ?? studentAttendance;
 
   const [liveQuizzes, setLiveQuizzes] = useState<any[]>([]);
+  const [liveHomeworks, setLiveHomeworks] = useState<any[]>([]);
+  const [hwLoaded, setHwLoaded] = useState(false);
+
+  const studentIdentityKey = currentUser?.studentCode || currentUser?.email || '';
 
   useEffect(() => {
     fetch('/api/quizzes')
@@ -62,6 +66,69 @@ export default function DashboardTab() {
       })
       .catch((err) => console.warn('Quizzes fetch notice:', err));
   }, [displayBatch]);
+
+  useEffect(() => {
+    let active = true;
+    const fetchHomework = () => {
+      const params = new URLSearchParams();
+      if (displayBatch) params.set('batch', displayBatch);
+      if (studentIdentityKey) params.set('studentCode', studentIdentityKey);
+      params.set('t', String(Date.now()));
+
+      fetch(`/api/homework?${params.toString()}`, {
+        cache: 'no-store',
+        credentials: 'include',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!active || !data || !Array.isArray(data.homeworks)) return;
+          setLiveHomeworks(data.homeworks);
+          setHwLoaded(true);
+        })
+        .catch(() => {});
+    };
+
+    fetchHomework();
+    const onFocus = () => fetchHomework();
+    window.addEventListener('focus', onFocus);
+    const interval = setInterval(fetchHomework, 15000);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      clearInterval(interval);
+    };
+  }, [displayBatch, studentIdentityKey]);
+
+  const displayedHomeworks = hwLoaded ? liveHomeworks : homeworks;
+
+  const handleToggleHomework = async (hw: any) => {
+    if (!hwLoaded) {
+      toggleHomework(hw.id);
+      return;
+    }
+
+    const nextCompleted = !hw.completed;
+    setLiveHomeworks((prev) =>
+      prev.map((item) =>
+        item.id === hw.id ? { ...item, completed: nextCompleted } : item
+      )
+    );
+
+    try {
+      await fetch('/api/homework', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          id: hw.id,
+          completed: nextCompleted,
+          studentKey: studentIdentityKey,
+        }),
+      });
+    } catch {
+      // keep optimistic UI update until next sync
+    }
+  };
 
   const featuredGames = GAMES_CATALOG.filter((g) => g.isPopular).slice(0, 4);
 
@@ -245,38 +312,52 @@ export default function DashboardTab() {
           </div>
 
           <div className="bg-white rounded-2xl p-4 border border-indigo-100 shadow-sm space-y-3">
-            {homeworks.map((hw) => (
-              <div
-                key={hw.id}
-                onClick={() => toggleHomework(hw.id)}
-                className={`p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-3 ${
-                  hw.completed
-                    ? 'bg-emerald-50/50 border-emerald-200 opacity-70'
-                    : 'bg-gray-50 border-gray-200 hover:border-indigo-300'
-                }`}
-              >
-                <div className="mt-0.5">
-                  {hw.completed ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  ) : (
-                    <div className="w-4 h-4 rounded-full border-2 border-gray-400" />
-                  )}
-                </div>
-                <div className="flex-1">
-                  <p
-                    className={`text-xs font-bold ${
-                      hw.completed ? 'line-through text-gray-500' : 'text-gray-900'
-                    }`}
-                  >
-                    {hw.title}
-                  </p>
-                  <div className="flex items-center gap-2 text-[10px] text-gray-500 mt-1">
-                    <Clock className="w-3 h-3" />
-                    <span>Due: {hw.dueDate}</span>
+            {displayedHomeworks.length === 0 ? (
+              <div className="p-4 text-center text-xs text-gray-500">
+                No pending homework right now. Check back after your next session!
+              </div>
+            ) : (
+              displayedHomeworks.map((hw) => (
+                <div
+                  key={hw.id}
+                  onClick={() => handleToggleHomework(hw)}
+                  className={`p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-3 ${
+                    hw.completed
+                      ? 'bg-emerald-50/50 border-emerald-200 opacity-75'
+                      : 'bg-gray-50 border-gray-200 hover:border-indigo-300'
+                  }`}
+                >
+                  <div className="mt-0.5">
+                    {hw.completed ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <div className="w-4 h-4 rounded-full border-2 border-gray-400" />
+                    )}
+                  </div>
+                  <div className="flex-1">
+                    <p
+                      className={`text-xs font-bold ${
+                        hw.completed ? 'line-through text-gray-500' : 'text-gray-900'
+                      }`}
+                    >
+                      {hw.title}
+                    </p>
+                    {hw.description && (
+                      <p className="text-[11px] text-gray-600 mt-0.5 leading-snug">
+                        {hw.description}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-gray-500 mt-1">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        <span>Due: {hw.dueDate}</span>
+                      </span>
+                      {hw.assignedBy && <span>&bull; By {hw.assignedBy}</span>}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
 
           {/* Active Online Quizzes (Cross-Device Synced) */}

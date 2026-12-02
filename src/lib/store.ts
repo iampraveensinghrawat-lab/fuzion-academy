@@ -27,6 +27,7 @@ export interface StudentRecord {
   avatar?: string;
   email?: string;
   phone?: string;
+  studentCode?: string;
   cefrLevel?: string;
 }
 
@@ -141,6 +142,7 @@ export interface AppState {
       email?: string;
       mobile?: string;
       phone?: string;
+      studentCode?: string;
       batch?: string;
       cefrLevel?: string;
       xp?: number;
@@ -159,6 +161,7 @@ export interface AppState {
       email?: string;
       mobile?: string;
       phone?: string;
+      studentCode?: string;
       batch?: string;
       cefrLevel?: string;
       xp?: number;
@@ -358,6 +361,7 @@ export const useAppStore = create<AppState>()(
             name: u.name,
             email: emailLower || existing?.email,
             phone: u.phone ?? u.mobile ?? existing?.phone,
+            studentCode: u.studentCode ?? existing?.studentCode,
             batch: u.batch || existing?.batch || 'B1-Evening',
             attendance: u.attendance ?? u.attendanceRate ?? existing?.attendance ?? 100,
             testMarks: u.testMarks ?? existing?.testMarks ?? 'Pending',

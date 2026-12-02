@@ -99,7 +99,20 @@ export default function FacultyPortalTab() {
   const [quizCreating, setQuizCreating] = useState(false);
   const [quizList, setQuizList] = useState<any[]>([]);
 
-  // Fetch live cloud quizzes, games, and materials on mount
+  // Homework manager state
+  const [hwTitle, setHwTitle] = useState('');
+  const [hwDescription, setHwDescription] = useState('');
+  const [hwBatch, setHwBatch] = useState('All Batches');
+  const [hwStudentTarget, setHwStudentTarget] = useState('ALL');
+  const [hwDueDate, setHwDueDate] = useState(() => {
+    const d = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [hwAssigning, setHwAssigning] = useState(false);
+  const [hwFeedback, setHwFeedback] = useState<{ text: string; ok: boolean } | null>(null);
+  const [cloudHomeworks, setCloudHomeworks] = useState<any[]>([]);
+
+  // Fetch live cloud quizzes, games, materials, and homework on mount
   useEffect(() => {
     fetch('/api/quizzes')
       .then((res) => res.json())
@@ -109,6 +122,18 @@ export default function FacultyPortalTab() {
         }
       })
       .catch((err) => console.warn('Cloud quizzes fetch notice:', err));
+
+    fetch(`/api/homework?mode=faculty&t=${Date.now()}`, {
+      cache: 'no-store',
+      credentials: 'include',
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.homeworks && Array.isArray(data.homeworks)) {
+          setCloudHomeworks(data.homeworks);
+        }
+      })
+      .catch((err) => console.warn('Cloud homework fetch notice:', err));
 
     fetch('/api/games')
       .then((res) => res.json())
@@ -164,6 +189,88 @@ export default function FacultyPortalTab() {
       setQuizList((prev) => prev.filter((q) => q.id !== id));
     } catch (err) {
       console.warn('Delete quiz notice:', err);
+    }
+  };
+
+  const handleAssignHomework = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hwTitle.trim()) return;
+    setHwAssigning(true);
+    setHwFeedback(null);
+
+    try {
+      const targetStudent =
+        hwStudentTarget !== 'ALL'
+          ? students.find(
+              (s) =>
+                (s.studentCode && s.studentCode.toUpperCase() === hwStudentTarget.toUpperCase()) ||
+                s.id === hwStudentTarget
+            )
+          : undefined;
+
+      const formattedDue = hwDueDate
+        ? new Date(`${hwDueDate}T00:00:00`).toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          })
+        : 'Next Session';
+
+      const res = await fetch('/api/homework', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          title: hwTitle.trim(),
+          description: hwDescription.trim(),
+          batch: hwStudentTarget === 'ALL' ? hwBatch : targetStudent?.batch || hwBatch,
+          studentCode: targetStudent?.studentCode || hwStudentTarget,
+          studentName: targetStudent?.name,
+          dueDate: formattedDue,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.homework) {
+        setCloudHomeworks(Array.isArray(data.homeworks) ? data.homeworks : [data.homework, ...cloudHomeworks]);
+        addHomework({
+          title: data.homework.title,
+          batch: data.homework.batch,
+          dueDate: data.homework.dueDate,
+        });
+        setHwTitle('');
+        setHwDescription('');
+        setHwStudentTarget('ALL');
+        setHwFeedback({
+          text: targetStudent
+            ? `Homework assigned to ${targetStudent.name} (${targetStudent.studentCode || 'Student'}) — live on Student & Parent dashboards!`
+            : `Homework published for ${hwBatch} — live on Student & Parent dashboards!`,
+          ok: true,
+        });
+      } else {
+        setHwFeedback({
+          text: data.error || 'Could not assign homework. Please ensure you are logged in as Teacher.',
+          ok: false,
+        });
+      }
+    } catch {
+      setHwFeedback({ text: 'Network error while assigning homework.', ok: false });
+    } finally {
+      setHwAssigning(false);
+    }
+  };
+
+  const handleDeleteHomework = async (id: string) => {
+    try {
+      const res = await fetch(`/api/homework?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (res.ok) {
+        setCloudHomeworks((prev) => prev.filter((h) => h.id !== id));
+      }
+    } catch (err) {
+      console.warn('Delete homework notice:', err);
     }
   };
 
@@ -1337,6 +1444,197 @@ export default function FacultyPortalTab() {
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* 5b. Sub-Tab: Homework Assignment Manager */}
+      {activeSubTab === 'homework' && (
+        <div className="bg-white rounded-3xl p-6 sm:p-8 border border-indigo-100 shadow-sm space-y-6 animate-fade-in">
+          <div>
+            <h2 className="text-lg font-black text-gray-900">Assign &amp; Track Student Homework</h2>
+            <p className="text-xs text-gray-500 mt-1">
+              Assignments published here appear instantly on your students&apos; dashboards and their parents&apos; supervision portals.
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleAssignHomework}
+            className="p-5 bg-indigo-50/70 border border-indigo-200 rounded-2xl space-y-4"
+          >
+            <h3 className="font-bold text-xs text-indigo-950 uppercase tracking-wider">
+              Create &amp; Assign New Homework
+            </h3>
+
+            {hwFeedback && (
+              <div
+                className={`p-3 rounded-xl text-xs font-bold flex items-center gap-2 ${
+                  hwFeedback.ok
+                    ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border border-rose-200 text-rose-700'
+                }`}
+              >
+                {hwFeedback.ok ? (
+                  <CheckCircle className="w-4 h-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <XCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                )}
+                <span>{hwFeedback.text}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                  Homework Title *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Record 2-Minute Speech: Career Goals"
+                  value={hwTitle}
+                  onChange={(e) => setHwTitle(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-indigo-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                  Assign To Student / Batch
+                </label>
+                <select
+                  value={hwStudentTarget}
+                  onChange={(e) => setHwStudentTarget(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-indigo-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                >
+                  <option value="ALL">All Students in Selected Batch</option>
+                  {students.map((s) => {
+                    const targetVal = s.studentCode || s.id;
+                    return (
+                      <option key={s.id} value={targetVal}>
+                        {s.name} ({s.studentCode || s.batch})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                  Batch {hwStudentTarget !== 'ALL' ? '(Auto-matched)' : '*'}
+                </label>
+                <select
+                  value={hwBatch}
+                  disabled={hwStudentTarget !== 'ALL'}
+                  onChange={(e) => setHwBatch(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-indigo-200 text-xs bg-white disabled:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                >
+                  <option value="All Batches">All Batches</option>
+                  <option value="B1-Evening">B1-Evening</option>
+                  <option value="A2-Morning">A2-Morning</option>
+                  <option value="B2-Advanced">B2-Advanced</option>
+                  <option value="IELTS-Batch">IELTS-Batch</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                  Instructions / Details (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Use at least 5 business idioms and submit recording before next class."
+                  value={hwDescription}
+                  onChange={(e) => setHwDescription(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-indigo-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                  Due Date *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={hwDueDate}
+                  onChange={(e) => setHwDueDate(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-indigo-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={hwAssigning || !hwTitle.trim()}
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 text-white font-bold text-xs rounded-xl shadow-sm flex items-center gap-2 transition-all"
+            >
+              {hwAssigning ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <BookOpen className="w-3.5 h-3.5" />
+              )}
+              <span>{hwAssigning ? 'Assigning Homework...' : 'Assign Homework to Students & Parents'}</span>
+            </button>
+          </form>
+
+          {/* Assigned Homework List */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-gray-500">
+                Active Homework Assignments ({cloudHomeworks.length})
+              </h3>
+            </div>
+
+            {cloudHomeworks.length === 0 ? (
+              <div className="p-8 rounded-2xl border border-dashed border-gray-200 text-center text-xs text-gray-500">
+                No homework assigned yet. Use the form above to assign practice tasks to a batch or specific student.
+              </div>
+            ) : (
+              cloudHomeworks.map((hw) => {
+                const completedCount = Array.isArray(hw.completedByCodes)
+                  ? hw.completedByCodes.length
+                  : 0;
+                return (
+                  <div
+                    key={hw.id}
+                    className="p-4 bg-gray-50 border border-gray-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-indigo-200 transition-all"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-bold text-xs sm:text-sm text-gray-900">{hw.title}</h4>
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold">
+                          {hw.studentCode && hw.studentCode !== 'ALL'
+                            ? `${hw.studentName || hw.studentCode} (${hw.studentCode})`
+                            : hw.batch}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                          Due: {hw.dueDate}
+                        </span>
+                      </div>
+                      {hw.description && (
+                        <p className="text-xs text-gray-600">{hw.description}</p>
+                      )}
+                      <p className="text-[11px] text-emerald-700 font-semibold">
+                        Completed by {completedCount} {completedCount === 1 ? 'student' : 'students'}
+                        {completedCount > 0 && ` (${hw.completedByCodes.join(', ')})`}
+                      </p>
+                    </div>
+
+                    <button
+                      onClick={() => handleDeleteHomework(hw.id)}
+                      className="self-start sm:self-center px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold flex items-center gap-1"
+                      title="Delete Homework"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}

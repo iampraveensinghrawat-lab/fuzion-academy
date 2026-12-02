@@ -40,7 +40,7 @@ interface LinkedChildProfile {
 export default function ParentDashboardPage() {
   const router = useRouter();
   const { currentUser, accounts, logout } = useAuthStore();
-  const { homeworks, speakingHistory, setCertificateModalOpen } = useAppStore();
+  const { speakingHistory, setCertificateModalOpen } = useAppStore();
 
   const handleLogout = () => {
     logout();
@@ -132,6 +132,45 @@ export default function ParentDashboardPage() {
 
   const activeChild: LinkedChildProfile | null =
     linkedStudents.find((s) => s.studentCode === selectedStudentCode) || linkedStudents[0] || null;
+
+  const [childHomeworks, setChildHomeworks] = useState<any[]>([]);
+  const [hwLoading, setHwLoading] = useState(false);
+
+  useEffect(() => {
+    if (!activeChild?.studentCode) {
+      setChildHomeworks([]);
+      return;
+    }
+    let active = true;
+    const loadHw = () => {
+      setHwLoading(true);
+      const params = new URLSearchParams();
+      params.set('batch', activeChild.batch || 'B1-Evening');
+      params.set('studentCode', activeChild.studentCode);
+      params.set('t', String(Date.now()));
+
+      fetch(`/api/homework?${params.toString()}`, {
+        cache: 'no-store',
+        credentials: 'include',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!active || !data || !Array.isArray(data.homeworks)) return;
+          setChildHomeworks(data.homeworks);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setHwLoading(false);
+        });
+    };
+
+    loadHw();
+    const interval = setInterval(loadHw, 15000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [activeChild?.studentCode, activeChild?.batch]);
 
   const handleLinkNewChild = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -417,28 +456,52 @@ export default function ParentDashboardPage() {
               </h3>
 
               <div className="space-y-2">
-                {homeworks.map((hw) => (
-                  <div
-                    key={hw.id}
-                    className={`p-3 rounded-2xl border text-xs flex items-start gap-2.5 ${
-                      hw.completed
-                        ? 'bg-emerald-50/50 border-emerald-200'
-                        : 'bg-gray-50 border-gray-200'
-                    }`}
-                  >
-                    {hw.completed ? (
-                      <CheckCircle className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
-                    ) : (
-                      <Clock className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
-                    )}
-                    <div>
-                      <p className={`font-bold ${hw.completed ? 'text-gray-700' : 'text-gray-900'}`}>
-                        {hw.title}
-                      </p>
-                      <span className="text-[10px] text-gray-500">Due: {hw.dueDate}</span>
+                {hwLoading && childHomeworks.length === 0 ? (
+                  <p className="text-xs text-gray-500 py-2">Loading assigned homework...</p>
+                ) : childHomeworks.length === 0 ? (
+                  <p className="text-xs text-gray-500 py-2">
+                    No homework assigned to {activeChild.name} yet.
+                  </p>
+                ) : (
+                  childHomeworks.map((hw) => (
+                    <div
+                      key={hw.id}
+                      className={`p-3 rounded-2xl border text-xs flex items-start gap-2.5 ${
+                        hw.completed
+                          ? 'bg-emerald-50/50 border-emerald-200'
+                          : 'bg-gray-50 border-gray-200'
+                      }`}
+                    >
+                      {hw.completed ? (
+                        <CheckCircle className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                      ) : (
+                        <Clock className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
+                      )}
+                      <div className="flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className={`font-bold ${hw.completed ? 'text-gray-700' : 'text-gray-900'}`}>
+                            {hw.title}
+                          </p>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                              hw.completed
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-amber-100 text-amber-700'
+                            }`}
+                          >
+                            {hw.completed ? 'Done' : 'Pending'}
+                          </span>
+                        </div>
+                        {hw.description && (
+                          <p className="text-[11px] text-gray-600 mt-0.5">{hw.description}</p>
+                        )}
+                        <span className="text-[10px] text-gray-500 block mt-0.5">
+                          Due: {hw.dueDate}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
 
