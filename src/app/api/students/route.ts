@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
+import { getSessionFromRequest } from '@/lib/security/session';
 import {
   getCloudRegistry,
   upsertCloudUser,
@@ -113,6 +114,19 @@ export async function POST(req: NextRequest) {
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 120) : '';
     const isSignup = body.mode === 'signup';
 
+    if (!isSignup) {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+      }
+      if (session.role !== 'admin' && session.role !== 'teacher') {
+        return NextResponse.json(
+          { error: 'Forbidden: teacher or admin access required' },
+          { status: 403 }
+        );
+      }
+    }
+
     if (!name || !email) {
       return NextResponse.json({ error: 'Name and email are required' }, { status: 400 });
     }
@@ -144,8 +158,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const attendanceVal =
-      typeof body.attendance === 'number'
+    const attendanceVal = isSignup
+      ? 100
+      : typeof body.attendance === 'number'
         ? body.attendance
         : typeof body.attendanceRate === 'number'
           ? body.attendanceRate
@@ -161,17 +176,18 @@ export async function POST(req: NextRequest) {
       batch: typeof body.batch === 'string' ? body.batch.trim().slice(0, 50) : 'B1-Evening',
       cefrLevel:
         typeof body.cefrLevel === 'string' ? body.cefrLevel.trim().slice(0, 50) : 'B1 Intermediate',
-      xp: typeof body.xp === 'number' ? body.xp : 200,
+      xp: isSignup ? 200 : typeof body.xp === 'number' ? body.xp : 200,
       attendanceRate: attendanceVal,
       attendance: attendanceVal,
       testMarks:
-        typeof body.testMarks === 'string' && body.testMarks.trim()
+        !isSignup && typeof body.testMarks === 'string' && body.testMarks.trim()
           ? body.testMarks.trim().slice(0, 40)
           : undefined,
       remarks:
-        typeof body.remarks === 'string' ? body.remarks.trim().slice(0, 500) : undefined,
-      status:
-        body.status === 'Pending' || body.status === 'Approved' || body.status === 'Active'
+        !isSignup && typeof body.remarks === 'string' ? body.remarks.trim().slice(0, 500) : undefined,
+      status: isSignup
+        ? 'Active'
+        : body.status === 'Pending' || body.status === 'Approved' || body.status === 'Active'
           ? body.status
           : 'Active',
       studentCode: typeof body.studentCode === 'string' ? body.studentCode : undefined,
@@ -204,6 +220,11 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+
     const body = await req.json();
     const id = typeof body.id === 'string' ? body.id.trim() : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -212,40 +233,54 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Student id or email is required' }, { status: 400 });
     }
 
+    const isStaff = session.role === 'admin' || session.role === 'teacher';
+    if (!isStaff) {
+      const sessionEmail = session.email.toLowerCase();
+      const isSelf = (email && email === sessionEmail) || (!email && id && id === session.userId);
+      if (!isSelf) {
+        return NextResponse.json(
+          { error: 'Forbidden: you can only update your own profile' },
+          { status: 403 }
+        );
+      }
+    }
+
     const updates: Partial<SyncedUserRecord> = {};
     if (typeof body.name === 'string' && body.name.trim()) {
       updates.name = body.name.trim().slice(0, 100);
-    }
-    if (typeof body.batch === 'string' && body.batch.trim()) {
-      updates.batch = body.batch.trim().slice(0, 50);
-    }
-    if (typeof body.cefrLevel === 'string' && body.cefrLevel.trim()) {
-      updates.cefrLevel = body.cefrLevel.trim().slice(0, 50);
-    }
-    if (typeof body.testMarks === 'string') {
-      updates.testMarks = body.testMarks.trim().slice(0, 40);
-    }
-    if (typeof body.remarks === 'string') {
-      updates.remarks = body.remarks.trim().slice(0, 500);
-    }
-    if (typeof body.status === 'string' && body.status.trim()) {
-      updates.status = body.status.trim();
-    }
-    if (typeof body.xp === 'number' && Number.isFinite(body.xp)) {
-      updates.xp = body.xp;
-    }
-    if (typeof body.attendance === 'number' && Number.isFinite(body.attendance)) {
-      updates.attendance = body.attendance;
-      updates.attendanceRate = body.attendance;
-    } else if (typeof body.attendanceRate === 'number' && Number.isFinite(body.attendanceRate)) {
-      updates.attendanceRate = body.attendanceRate;
-      updates.attendance = body.attendanceRate;
     }
     if (typeof body.mobile === 'string') {
       updates.mobile = body.mobile.trim().slice(0, 20);
     }
     if (typeof body.phone === 'string') {
       updates.phone = body.phone.trim().slice(0, 25);
+    }
+    if (isStaff) {
+      if (typeof body.batch === 'string' && body.batch.trim()) {
+        updates.batch = body.batch.trim().slice(0, 50);
+      }
+      if (typeof body.cefrLevel === 'string' && body.cefrLevel.trim()) {
+        updates.cefrLevel = body.cefrLevel.trim().slice(0, 50);
+      }
+      if (typeof body.testMarks === 'string') {
+        updates.testMarks = body.testMarks.trim().slice(0, 40);
+      }
+      if (typeof body.remarks === 'string') {
+        updates.remarks = body.remarks.trim().slice(0, 500);
+      }
+      if (typeof body.status === 'string' && body.status.trim()) {
+        updates.status = body.status.trim();
+      }
+      if (typeof body.xp === 'number' && Number.isFinite(body.xp)) {
+        updates.xp = body.xp;
+      }
+      if (typeof body.attendance === 'number' && Number.isFinite(body.attendance)) {
+        updates.attendance = body.attendance;
+        updates.attendanceRate = body.attendance;
+      } else if (typeof body.attendanceRate === 'number' && Number.isFinite(body.attendanceRate)) {
+        updates.attendanceRate = body.attendanceRate;
+        updates.attendance = body.attendanceRate;
+      }
     }
 
     if (Object.keys(updates).length === 0) {
@@ -288,6 +323,17 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (session.role !== 'admin' && session.role !== 'teacher') {
+      return NextResponse.json(
+        { error: 'Forbidden: teacher or admin access required' },
+        { status: 403 }
+      );
+    }
+
     const id = req.nextUrl.searchParams.get('id')?.trim() || '';
     const email = req.nextUrl.searchParams.get('email')?.trim().toLowerCase() || '';
 

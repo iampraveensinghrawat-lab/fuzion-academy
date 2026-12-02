@@ -1,6 +1,23 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { validateResetPasswordInput } from '@/lib/security/validator';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
+
+interface ResetTokenRecord {
+  email: string;
+  expiresAt: number;
+}
+
+const globalForResetTokens = globalThis as typeof globalThis & {
+  __fuzionResetTokens?: Map<string, ResetTokenRecord>;
+};
+
+function getResetTokenStore(): Map<string, ResetTokenRecord> {
+  if (!globalForResetTokens.__fuzionResetTokens) {
+    globalForResetTokens.__fuzionResetTokens = new Map<string, ResetTokenRecord>();
+  }
+  return globalForResetTokens.__fuzionResetTokens;
+}
 
 export async function POST(req: Request) {
   try {
@@ -19,7 +36,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const { newPassword } = validation.data;
+    const { token, newPassword } = validation.data;
     const confirmPassword = body.confirmPassword;
 
     if (confirmPassword && newPassword !== confirmPassword) {
@@ -28,6 +45,23 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
+
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const store = getResetTokenStore();
+    const record = store.get(tokenHash);
+
+    if (!record || record.expiresAt <= Date.now()) {
+      if (record) {
+        store.delete(tokenHash);
+      }
+      return NextResponse.json(
+        { error: 'Invalid or expired password reset token.' },
+        { status: 400 }
+      );
+    }
+
+    // Single-use token: delete immediately upon verification
+    store.delete(tokenHash);
 
     return NextResponse.json({
       success: true,

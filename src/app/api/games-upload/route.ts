@@ -12,8 +12,10 @@ export async function POST(req: Request) {
     const category = (formData.get('category') as any) || 'Grammar';
     const cefrLevel = (formData.get('cefrLevel') as any) || 'B1 Intermediate';
     const description = (formData.get('description') as string) || '';
-    const xpReward = parseInt((formData.get('xpReward') as string) || '50', 10);
-    const questionsCount = parseInt((formData.get('questionsCount') as string) || '50', 10);
+    const rawXp = parseInt((formData.get('xpReward') as string) || '50', 10);
+    const rawQuestions = parseInt((formData.get('questionsCount') as string) || '50', 10);
+    const xpReward = Math.min(Math.max(Number.isFinite(rawXp) ? rawXp : 50, 5), 500);
+    const questionsCount = Math.min(Math.max(Number.isFinite(rawQuestions) ? rawQuestions : 50, 1), 200);
 
     if (!file) {
       return NextResponse.json({ error: 'No HTML file provided' }, { status: 400 });
@@ -37,10 +39,10 @@ export async function POST(req: Request) {
     const safeBaseName = sanitizeUploadFilename(file.name, 'html');
     const cleanFileName = `${Date.now()}_${safeBaseName}`;
 
-    let savedPath = `/games/${cleanFileName}`;
+    let savedPath = dataUrl;
 
     try {
-      const gamesDir = path.resolve(process.cwd(), 'public', 'games');
+      const gamesDir = path.resolve(process.cwd(), '.uploads', 'games');
       if (!fs.existsSync(gamesDir)) {
         fs.mkdirSync(gamesDir, { recursive: true });
       }
@@ -51,7 +53,6 @@ export async function POST(req: Request) {
       await fs.promises.writeFile(fullPath, buffer);
     } catch (fsErr: any) {
       console.warn('Filesystem write notice (e.g. read-only serverless):', fsErr.message);
-      savedPath = dataUrl;
     }
 
     const gameId = `custom-game-${Date.now()}`;
@@ -63,8 +64,8 @@ export async function POST(req: Request) {
       category,
       cefrLevel,
       description: description.trim() || 'Custom standalone HTML5 game added by faculty.',
-      xpReward: isNaN(xpReward) ? 50 : xpReward,
-      questionsCount: isNaN(questionsCount) ? 50 : questionsCount,
+      xpReward,
+      questionsCount,
       filePath: savedPath,
       isCustom: true,
       isPopular: true,

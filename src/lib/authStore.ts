@@ -289,9 +289,43 @@ export const useAuthStore = create<AuthState>()(
 
       loginWithSync: async (emailOrMobile, password, requiredRole) => {
         try {
+          const authRes = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+              emailOrMobile,
+              password,
+              role: requiredRole,
+            }),
+          }).catch(() => null);
+
+          if (authRes) {
+            if (
+              authRes.status === 400 ||
+              authRes.status === 401 ||
+              authRes.status === 403 ||
+              authRes.status === 429
+            ) {
+              const data = await authRes.json().catch(() => ({}));
+              return {
+                success: false,
+                message: data.error || 'Authentication failed',
+              };
+            }
+            if (authRes.ok) {
+              const loginData = await authRes.json().catch(() => ({}));
+              if (loginData?.user) {
+                get().syncRemoteAccounts([loginData.user], []);
+              }
+            }
+          }
+
           const ts = Date.now();
           const [usersRes, studentsRes] = await Promise.all([
-            fetch(`/api/users?t=${ts}`, { cache: 'no-store' }).catch(() => null),
+            requiredRole === 'admin'
+              ? fetch(`/api/users?t=${ts}`, { cache: 'no-store' }).catch(() => null)
+              : Promise.resolve(null),
             requiredRole === 'student'
               ? fetch(`/api/students?t=${ts}`, { cache: 'no-store' }).catch(() => null)
               : Promise.resolve(null),
@@ -323,10 +357,17 @@ export const useAuthStore = create<AuthState>()(
           // Proceed with local accounts if offline
         }
 
-        return get().login(emailOrMobile, password, requiredRole);
+        const result = get().login(emailOrMobile, password, requiredRole);
+        if (!result.success) {
+          fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+        }
+        return result;
       },
 
-      logout: () => set({ currentUser: null }),
+      logout: () => {
+        fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+        set({ currentUser: null });
+      },
 
       registerStudent: (data) => {
         const { accounts, auditLogs } = get();

@@ -2,6 +2,7 @@
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false, // Disables 'X-Powered-By: Next.js' to prevent framework fingerprinting
+  productionBrowserSourceMaps: false,
 
   images: {
     dangerouslyAllowSVG: false, // Mitigates SVG XSS / RCE vulnerabilities

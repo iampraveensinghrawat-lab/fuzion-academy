@@ -35,22 +35,26 @@ WHERE a.ctid > b.ctid
 CREATE UNIQUE INDEX IF NOT EXISTS students_email_unique_idx
   ON public.students (LOWER(email));
 
--- 4. Enable Row Level Security & policies
+-- 4. Enable Row Level Security & policies (SELECT-only for public; writes restricted to service_role)
 ALTER TABLE public.students ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public insert students" ON public.students;
+DROP POLICY IF EXISTS "Public update students" ON public.students;
+DROP POLICY IF EXISTS "Public delete students" ON public.students;
 
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'students' AND policyname = 'Public read students') THEN
     CREATE POLICY "Public read students" ON public.students FOR SELECT USING (true);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'students' AND policyname = 'Public insert students') THEN
-    CREATE POLICY "Public insert students" ON public.students FOR INSERT WITH CHECK (true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'students' AND policyname = 'Service role insert students') THEN
+    CREATE POLICY "Service role insert students" ON public.students FOR INSERT TO service_role WITH CHECK (true);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'students' AND policyname = 'Public update students') THEN
-    CREATE POLICY "Public update students" ON public.students FOR UPDATE USING (true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'students' AND policyname = 'Service role update students') THEN
+    CREATE POLICY "Service role update students" ON public.students FOR UPDATE TO service_role USING (true) WITH CHECK (true);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'students' AND policyname = 'Public delete students') THEN
-    CREATE POLICY "Public delete students" ON public.students FOR DELETE USING (true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'students' AND policyname = 'Service role delete students') THEN
+    CREATE POLICY "Service role delete students" ON public.students FOR DELETE TO service_role USING (true);
   END IF;
 END $$;
 
@@ -81,19 +85,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS user_accounts_email_unique_idx
 
 ALTER TABLE public.user_accounts ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Public insert user_accounts" ON public.user_accounts;
+DROP POLICY IF EXISTS "Public update user_accounts" ON public.user_accounts;
+DROP POLICY IF EXISTS "Public delete user_accounts" ON public.user_accounts;
+
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'user_accounts' AND policyname = 'Public read user_accounts') THEN
     CREATE POLICY "Public read user_accounts" ON public.user_accounts FOR SELECT USING (true);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'user_accounts' AND policyname = 'Public insert user_accounts') THEN
-    CREATE POLICY "Public insert user_accounts" ON public.user_accounts FOR INSERT WITH CHECK (true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'user_accounts' AND policyname = 'Service role insert user_accounts') THEN
+    CREATE POLICY "Service role insert user_accounts" ON public.user_accounts FOR INSERT TO service_role WITH CHECK (true);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'user_accounts' AND policyname = 'Public update user_accounts') THEN
-    CREATE POLICY "Public update user_accounts" ON public.user_accounts FOR UPDATE USING (true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'user_accounts' AND policyname = 'Service role update user_accounts') THEN
+    CREATE POLICY "Service role update user_accounts" ON public.user_accounts FOR UPDATE TO service_role USING (true) WITH CHECK (true);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'user_accounts' AND policyname = 'Public delete user_accounts') THEN
-    CREATE POLICY "Public delete user_accounts" ON public.user_accounts FOR DELETE USING (true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'user_accounts' AND policyname = 'Service role delete user_accounts') THEN
+    CREATE POLICY "Service role delete user_accounts" ON public.user_accounts FOR DELETE TO service_role USING (true);
   END IF;
 END $$;
 

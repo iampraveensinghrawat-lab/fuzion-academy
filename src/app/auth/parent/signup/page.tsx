@@ -82,6 +82,17 @@ export default function ParentSignUpPage() {
           body: JSON.stringify(res.user),
         }).catch(() => {});
 
+        await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            emailOrMobile: email.trim().toLowerCase(),
+            password,
+            role: 'parent',
+          }),
+        }).catch(() => {});
+
         setIsLoading(false);
         setSuccessMessage(res.message);
         setTimeout(() => {

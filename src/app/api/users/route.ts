@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseServer } from '@/lib/supabaseServer';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
+import { getSessionFromRequest } from '@/lib/security/session';
 import {
   getCloudRegistry,
   upsertCloudUser,
@@ -11,8 +12,16 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (session.role !== 'admin') {
+      return NextResponse.json({ error: 'Forbidden: admin access required' }, { status: 403 });
+    }
+
     const [accountsRes, studentsRes, cloud] = await Promise.all([
       supabaseServer.from('user_accounts').select('*').order('created_at', { ascending: false }),
       supabaseServer.from('students').select('*').order('created_at', { ascending: false }),
@@ -96,13 +105,21 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    const isAdmin = session?.role === 'admin';
+
     const body = await req.json();
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 120) : '';
-    const role =
-      body.role === 'teacher' || body.role === 'parent' || body.role === 'admin'
+    const role: SyncedUserRecord['role'] = isAdmin
+      ? body.role === 'teacher' || body.role === 'parent' || body.role === 'admin'
         ? body.role
-        : 'student';
+        : 'student'
+      : body.role === 'teacher'
+        ? 'teacher'
+        : body.role === 'parent'
+          ? 'parent'
+          : 'student';
     const isSignup = body.mode === 'signup';
 
     if (!name || !email) {
@@ -133,6 +150,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const forcedStatus =
+      role === 'teacher' ? 'pending_approval' : 'active';
+
     const record: SyncedUserRecord = {
       id:
         typeof body.id === 'string' && body.id.trim()
@@ -142,21 +162,16 @@ export async function POST(req: NextRequest) {
       email,
       mobile: typeof body.mobile === 'string' ? body.mobile.trim().slice(0, 20) : '',
       role,
-      status:
-        typeof body.status === 'string'
-          ? body.status
-          : role === 'teacher'
-            ? 'pending_approval'
-            : 'active',
+      status: isAdmin && typeof body.status === 'string' ? body.status : forcedStatus,
       studentCode: body.studentCode,
       batch: body.batch || 'B1-Evening',
       cefrLevel: body.cefrLevel || 'B1 Intermediate',
       course: body.course,
-      xp: typeof body.xp === 'number' ? body.xp : 200,
-      attendanceRate: typeof body.attendanceRate === 'number' ? body.attendanceRate : 100,
-      attendance: typeof body.attendance === 'number' ? body.attendance : undefined,
-      testMarks: typeof body.testMarks === 'string' ? body.testMarks : undefined,
-      remarks: typeof body.remarks === 'string' ? body.remarks : undefined,
+      xp: isAdmin && typeof body.xp === 'number' ? body.xp : 200,
+      attendanceRate: isAdmin && typeof body.attendanceRate === 'number' ? body.attendanceRate : 100,
+      attendance: isAdmin && typeof body.attendance === 'number' ? body.attendance : undefined,
+      testMarks: isAdmin && typeof body.testMarks === 'string' ? body.testMarks : undefined,
+      remarks: isAdmin && typeof body.remarks === 'string' ? body.remarks : undefined,
       qualification: body.qualification,
       experienceYears: body.experienceYears,
       specialisation: body.specialisation,
@@ -202,6 +217,14 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (session.role !== 'admin') {
+      return NextResponse.json({ error: 'Forbidden: admin access required' }, { status: 403 });
+    }
+
     const body = await req.json();
     const id = typeof body.id === 'string' ? body.id.trim() : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -282,6 +305,14 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (session.role !== 'admin') {
+      return NextResponse.json({ error: 'Forbidden: admin access required' }, { status: 403 });
+    }
+
     const id = req.nextUrl.searchParams.get('id')?.trim() || '';
     const email = req.nextUrl.searchParams.get('email')?.trim().toLowerCase() || '';
 

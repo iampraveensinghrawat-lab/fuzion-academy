@@ -33,8 +33,8 @@ export async function POST(req: Request) {
     const safeBaseName = sanitizeUploadFilename(file.name, 'pdf');
     const cleanFileName = `${Date.now()}_${safeBaseName}`;
 
-    // Isolated storage path strictly inside public/materials
-    const materialsDir = path.resolve(process.cwd(), 'public', 'materials');
+    // Isolated storage path outside public/ in .uploads/materials
+    const materialsDir = path.resolve(process.cwd(), '.uploads', 'materials');
 
     try {
       if (!fs.existsSync(materialsDir)) {

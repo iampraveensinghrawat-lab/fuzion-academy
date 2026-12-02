@@ -6,6 +6,38 @@ import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export const dynamic = 'force-dynamic';
 
+function resolvePdfInDir(dir: string, fileName: string): string | null {
+  const directPath = path.resolve(dir, fileName);
+  if (!directPath.startsWith(dir + path.sep) && directPath !== dir) {
+    return null;
+  }
+  if (fs.existsSync(directPath)) {
+    return directPath;
+  }
+  if (!fs.existsSync(dir)) {
+    return null;
+  }
+
+  const allFiles = fs.readdirSync(dir);
+  const ciMatch = allFiles.find((f) => f.toLowerCase() === fileName.toLowerCase());
+  if (ciMatch) {
+    const matched = path.resolve(dir, ciMatch);
+    return matched.startsWith(dir + path.sep) ? matched : null;
+  }
+
+  const cleanSearch = fileName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  if (!cleanSearch) return null;
+  const fuzzyMatch = allFiles.find((f) => {
+    const cleanFile = f.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    return cleanFile === cleanSearch || cleanFile.includes(cleanSearch);
+  });
+  if (fuzzyMatch) {
+    const matched = path.resolve(dir, fuzzyMatch);
+    return matched.startsWith(dir + path.sep) ? matched : null;
+  }
+  return null;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const searchParams = req.nextUrl.searchParams;
@@ -26,76 +58,52 @@ export async function GET(req: NextRequest) {
     // Strip path traversal attempts and isolate filename
     fileName = path.basename(fileName.replace(/^\/?materials\//i, '').replace(/^[/\\]+/, ''));
 
-    const materialsDir = path.resolve(process.cwd(), 'public', 'materials');
-    let targetPath = path.resolve(materialsDir, fileName);
+    const uploadMaterialsDir = path.resolve(process.cwd(), '.uploads', 'materials');
+    const publicMaterialsDir = path.resolve(process.cwd(), 'public', 'materials');
 
-    // Security check: strictly restrict filesystem access to materials directory
-    if (!targetPath.startsWith(materialsDir)) {
-      return new NextResponse('Access denied: Invalid file path', { status: 403 });
-    }
+    let targetPath =
+      resolvePdfInDir(uploadMaterialsDir, fileName) ||
+      resolvePdfInDir(publicMaterialsDir, fileName);
 
-    // If file does not exist directly, attempt smart matching
-    if (!fs.existsSync(targetPath)) {
-      if (fs.existsSync(materialsDir)) {
-        const allFiles = fs.readdirSync(materialsDir);
-        // Try case-insensitive match
-        const ciMatch = allFiles.find(
-          (f) => f.toLowerCase() === fileName?.toLowerCase()
-        );
-        if (ciMatch) {
-          targetPath = path.join(materialsDir, ciMatch);
-        } else {
-          // Try alphanumeric-only match (ignores spaces, dots, dashes, unicode ellipses)
-          const cleanSearch = fileName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-          const fuzzyMatch = allFiles.find((f) => {
-            const cleanFile = f.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-            return cleanFile === cleanSearch || cleanFile.includes(cleanSearch);
-          });
-          if (fuzzyMatch) {
-            targetPath = path.join(materialsDir, fuzzyMatch);
-          }
+    // If file does not exist on local disk, check Supabase Cloud Storage & Database
+    if (!targetPath) {
+      try {
+        // 1. Query study_materials table (escape LIKE wildcards %, _, \)
+        const escapedFileName = fileName.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+        const { data: dbMatches } = await supabaseServer
+          .from('study_materials')
+          .select('*')
+          .ilike('file_name', `%${escapedFileName}%`)
+          .limit(1);
+
+        if (dbMatches && dbMatches.length > 0 && dbMatches[0].file_url) {
+          return NextResponse.redirect(dbMatches[0].file_url);
         }
-      }
 
-      // If file does not exist on local disk, check Supabase Cloud Storage & Database
-      if (!fs.existsSync(targetPath)) {
-        try {
-          // 1. Query study_materials table
-          const { data: dbMatches } = await supabaseServer
-            .from('study_materials')
-            .select('*')
-            .ilike('file_name', `%${fileName}%`)
-            .limit(1);
-
-          if (dbMatches && dbMatches.length > 0 && dbMatches[0].file_url) {
-            return NextResponse.redirect(dbMatches[0].file_url);
-          }
-
-          // 2. Query storage bucket directly
-          const cleanSearch = fileName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-          const { data: storageFiles } = await supabaseServer.storage.from('study-materials').list();
-          if (storageFiles && storageFiles.length > 0) {
-            const found = storageFiles.find((f: any) => {
-              const cleanF = f.name.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-              return cleanF.includes(cleanSearch) || cleanSearch.includes(cleanF);
-            });
-            if (found) {
-              const { data: pUrl } = supabaseServer.storage.from('study-materials').getPublicUrl(found.name);
-              if (pUrl?.publicUrl) {
-                return NextResponse.redirect(pUrl.publicUrl);
-              }
+        // 2. Query storage bucket directly
+        const cleanSearch = fileName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+        const { data: storageFiles } = await supabaseServer.storage.from('study-materials').list();
+        if (storageFiles && storageFiles.length > 0) {
+          const found = storageFiles.find((f: any) => {
+            const cleanF = f.name.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+            return cleanF.includes(cleanSearch) || cleanSearch.includes(cleanF);
+          });
+          if (found) {
+            const { data: pUrl } = supabaseServer.storage.from('study-materials').getPublicUrl(found.name);
+            if (pUrl?.publicUrl) {
+              return NextResponse.redirect(pUrl.publicUrl);
             }
           }
-        } catch (cloudErr) {
-          console.warn('[PDF API] Supabase cloud fallback notice:', cloudErr);
         }
-
-        console.warn(`[PDF API] File not found: "${fileName}" in ${materialsDir} or Supabase cloud`);
-        return new NextResponse(`PDF "${fileName}" was not found in the materials library.`, {
-          status: 404,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-        });
+      } catch (cloudErr) {
+        console.warn('[PDF API] Supabase cloud fallback notice:', cloudErr);
       }
+
+      console.warn(`[PDF API] File not found: "${fileName}" in ${uploadMaterialsDir}, ${publicMaterialsDir}, or Supabase cloud`);
+      return new NextResponse(`PDF "${fileName}" was not found in the materials library.`, {
+        status: 404,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
     }
 
     const fileBuffer = fs.readFileSync(targetPath);

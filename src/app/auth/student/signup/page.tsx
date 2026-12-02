@@ -121,8 +121,6 @@ export default function StudentSignUpPage() {
         batchCode,
       });
 
-      setIsLoading(false);
-
       if (res.success && res.user) {
         useAppStore.getState().syncEnrolledStudents([{ ...res.user, status: 'Active' }]);
         fetch('/api/users', {
@@ -131,11 +129,24 @@ export default function StudentSignUpPage() {
           body: JSON.stringify(res.user),
         }).catch(() => {});
 
+        await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            emailOrMobile: email.trim().toLowerCase(),
+            password,
+            role: 'student',
+          }),
+        }).catch(() => {});
+
+        setIsLoading(false);
         setSuccessMessage(res.message);
         setTimeout(() => {
           router.push('/student/dashboard');
         }, 1200);
       } else {
+        setIsLoading(false);
         setErrorMessage(res.message);
       }
     } catch {
