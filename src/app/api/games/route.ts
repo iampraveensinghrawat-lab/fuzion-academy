@@ -3,35 +3,90 @@ import { supabaseServer } from '@/lib/supabaseServer';
 import { validateGameInput } from '@/lib/security/validator';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
 import { validateHtmlGameContent, sanitizeUploadFilename } from '@/lib/security/fileUploadSecurity';
+import { getSessionFromRequest } from '@/lib/security/session';
+import {
+  deleteCloudGame,
+  getCloudGamesRegistry,
+  SyncedGameRecord,
+  upsertCloudGame,
+} from '@/lib/gamesSyncRegistry';
 
 export const dynamic = 'force-dynamic';
 
+async function uploadGameHtmlToStorage(
+  buffer: Buffer,
+  fileName: string
+): Promise<string> {
+  const timestamp = Date.now();
+  const safeBase = sanitizeUploadFilename(fileName, 'html');
+  const storagePath = `${timestamp}_${safeBase}`;
+
+  // Try 'games' bucket first, fallback cleanly to 'study-materials/games/...'
+  const primary = await supabaseServer.storage
+    .from('games')
+    .upload(storagePath, buffer, { contentType: 'text/html', upsert: true });
+
+  if (!primary.error) {
+    const { data } = supabaseServer.storage.from('games').getPublicUrl(storagePath);
+    return data.publicUrl;
+  }
+
+  const fallbackPath = `games/${storagePath}`;
+  const fallback = await supabaseServer.storage
+    .from('study-materials')
+    .upload(fallbackPath, buffer, { contentType: 'text/html', upsert: true });
+
+  if (!fallback.error) {
+    const { data } = supabaseServer.storage
+      .from('study-materials')
+      .getPublicUrl(fallbackPath);
+    return data.publicUrl;
+  }
+
+  throw new Error(primary.error?.message || fallback.error?.message || 'Cloud storage upload failed');
+}
+
 export async function GET() {
   try {
-    const { data, error } = await supabaseServer
-      .from('games')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const [dbRes, cloudRegistry] = await Promise.all([
+      supabaseServer.from('games').select('*').order('created_at', { ascending: false }),
+      getCloudGamesRegistry(),
+    ]);
 
-    if (error) {
-      console.warn('Supabase games GET notice:', error.message);
-      return NextResponse.json({ games: [] });
+    const deletedSet = new Set(cloudRegistry.deletedIds);
+    const mergedMap = new Map<string, SyncedGameRecord>();
+
+    if (!dbRes.error && Array.isArray(dbRes.data)) {
+      for (const g of dbRes.data) {
+        if (!g?.id || deletedSet.has(g.id)) continue;
+        mergedMap.set(g.id, {
+          id: g.id,
+          title: g.title,
+          category: g.category,
+          cefrLevel: g.cefr_level || 'B1 Intermediate',
+          description: g.description,
+          questionsCount: g.questions_count || 50,
+          xpReward: g.xp_reward || 50,
+          filePath: g.file_url,
+          isCustom: true,
+          isPopular: true,
+        });
+      }
     }
 
-    const mappedGames = (data || []).map((g: any) => ({
-      id: g.id,
-      title: g.title,
-      category: g.category,
-      cefrLevel: g.cefr_level || 'B1 Intermediate',
-      description: g.description,
-      questionsCount: g.questions_count || 50,
-      xpReward: g.xp_reward || 50,
-      filePath: g.file_url,
-      isCustom: true,
-      isPopular: true,
-    }));
+    // Cloud storage overrides/additions take precedence
+    for (const cg of cloudRegistry.games) {
+      if (!cg?.id || deletedSet.has(cg.id)) continue;
+      mergedMap.set(cg.id, cg);
+    }
 
-    return NextResponse.json({ games: mappedGames });
+    return NextResponse.json(
+      {
+        games: Array.from(mergedMap.values()),
+        deletedIds: cloudRegistry.deletedIds,
+      },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch (err: any) {
     return safeErrorResponse(err, 'Failed to fetch games catalog', 500);
   }
@@ -39,6 +94,17 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (session.role !== 'teacher' && session.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Forbidden: teacher or admin access required' },
+        { status: 403 }
+      );
+    }
+
     const contentType = req.headers.get('content-type') || '';
 
     // A. Direct JSON Metadata Registration
@@ -55,28 +121,8 @@ export async function POST(req: NextRequest) {
       const { title, category, cefrLevel, description, questionsCount, xpReward, fileUrl } =
         validation.data;
 
-      const timestamp = Date.now();
-      const gameId = `game-${timestamp}`;
-
-      const { error: dbError } = await supabaseServer.from('games').insert([
-        {
-          id: gameId,
-          title,
-          category,
-          cefr_level: cefrLevel,
-          description: description || `Custom interactive game added by faculty: ${title}`,
-          questions_count: questionsCount,
-          xp_reward: xpReward,
-          file_url: fileUrl,
-          is_custom: true,
-        },
-      ]);
-
-      if (dbError) {
-        console.warn('Supabase games insert notice:', dbError.message);
-      }
-
-      const newGame = {
+      const gameId = `game-${Date.now()}`;
+      const newGame: SyncedGameRecord = {
         id: gameId,
         title,
         category,
@@ -89,6 +135,22 @@ export async function POST(req: NextRequest) {
         isPopular: true,
       };
 
+      await upsertCloudGame(newGame);
+
+      await supabaseServer.from('games').insert([
+        {
+          id: gameId,
+          title,
+          category,
+          cefr_level: cefrLevel,
+          description: newGame.description,
+          questions_count: questionsCount,
+          xp_reward: xpReward,
+          file_url: fileUrl,
+          is_custom: true,
+        },
+      ]);
+
       return NextResponse.json({
         success: true,
         game: newGame,
@@ -96,7 +158,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // B. Fallback: FormData Upload via Server
+    // B. FormData Upload via Server
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
     const title = (formData.get('title') as string) || '';
@@ -113,58 +175,16 @@ export async function POST(req: NextRequest) {
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
 
-    // Deep HTML Content validation to prevent server injection
     const contentCheck = validateHtmlGameContent(buffer, file.name);
     if (!contentCheck.valid) {
       return NextResponse.json({ error: contentCheck.error }, { status: 400 });
     }
 
-    const timestamp = Date.now();
-    const safeBase = sanitizeUploadFilename(file.name, 'html');
-    const storagePath = `${timestamp}_${safeBase}`;
-
-    // 1. Upload file to Supabase Cloud Storage (bucket: 'games')
-    const { error: uploadError } = await supabaseServer.storage
-      .from('games')
-      .upload(storagePath, buffer, {
-        contentType: 'text/html',
-        upsert: true,
-      });
-
-    if (uploadError) {
-      console.error('Supabase Storage upload error:', uploadError);
-      return safeErrorResponse(uploadError, 'Cloud storage upload failed', 500);
-    }
-
-    // 2. Get permanent public HTTPS URL
-    const { data: publicUrlData } = supabaseServer.storage
-      .from('games')
-      .getPublicUrl(storagePath);
-
-    const publicUrl = publicUrlData.publicUrl;
-    const gameId = `game-${timestamp}`;
+    const publicUrl = await uploadGameHtmlToStorage(buffer, file.name);
+    const gameId = `game-${Date.now()}`;
     const cleanTitle = title.trim() || file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
 
-    // 3. Save metadata into Supabase 'games' table
-    const { error: dbError } = await supabaseServer.from('games').insert([
-      {
-        id: gameId,
-        title: cleanTitle,
-        category,
-        cefr_level: cefrLevel,
-        description: description.trim() || `Custom interactive game added by faculty: ${cleanTitle}`,
-        questions_count: isNaN(questionsCount) ? 50 : questionsCount,
-        xp_reward: isNaN(xpReward) ? 50 : xpReward,
-        file_url: publicUrl,
-        is_custom: true,
-      },
-    ]);
-
-    if (dbError) {
-      console.warn('Supabase DB insert notice:', dbError.message);
-    }
-
-    const newGame = {
+    const newGame: SyncedGameRecord = {
       id: gameId,
       title: cleanTitle,
       category,
@@ -176,6 +196,22 @@ export async function POST(req: NextRequest) {
       isCustom: true,
       isPopular: true,
     };
+
+    await upsertCloudGame(newGame);
+
+    await supabaseServer.from('games').insert([
+      {
+        id: gameId,
+        title: cleanTitle,
+        category,
+        cefr_level: cefrLevel,
+        description: newGame.description,
+        questions_count: newGame.questionsCount,
+        xp_reward: newGame.xpReward,
+        file_url: publicUrl,
+        is_custom: true,
+      },
+    ]);
 
     return NextResponse.json({
       success: true,
@@ -189,11 +225,54 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const body = await req.json();
-    const validation = validateGameInput(body, true);
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (session.role !== 'teacher' && session.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Forbidden: teacher or admin access required' },
+        { status: 403 }
+      );
+    }
+
+    const contentType = req.headers.get('content-type') || '';
+    let payloadBody: Record<string, any> = {};
+
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await req.formData();
+      const file = formData.get('file') as File | null;
+      const existingFileUrl = ((formData.get('fileUrl') as string) || '').trim();
+      let resolvedFileUrl = existingFileUrl;
+
+      if (file) {
+        const bytes = await file.arrayBuffer();
+        const buffer = Buffer.from(bytes);
+        const contentCheck = validateHtmlGameContent(buffer, file.name);
+        if (!contentCheck.valid) {
+          return NextResponse.json({ error: contentCheck.error }, { status: 400 });
+        }
+        resolvedFileUrl = await uploadGameHtmlToStorage(buffer, file.name);
+      }
+
+      payloadBody = {
+        id: formData.get('id'),
+        title: formData.get('title'),
+        category: formData.get('category'),
+        cefrLevel: formData.get('cefrLevel'),
+        description: formData.get('description'),
+        questionsCount: formData.get('questionsCount'),
+        xpReward: formData.get('xpReward'),
+        fileUrl: resolvedFileUrl,
+      };
+    } else {
+      payloadBody = await req.json();
+    }
+
+    const validation = validateGameInput(payloadBody, true);
     if (!validation.success || !validation.data) {
       return NextResponse.json(
-        { error: 'Invalid input schema', details: validation.errors },
+        { error: validation.errors?.[0] || 'Invalid input schema', details: validation.errors },
         { status: 400 }
       );
     }
@@ -201,39 +280,36 @@ export async function PUT(req: NextRequest) {
     const { id, title, category, cefrLevel, description, questionsCount, xpReward, fileUrl } =
       validation.data;
 
-    const updates: any = {
+    const updatedGame: SyncedGameRecord = {
+      id: id!,
       title,
       category,
-      cefr_level: cefrLevel,
+      cefrLevel,
       description,
-      questions_count: questionsCount,
-      xp_reward: xpReward,
-      file_url: fileUrl,
-    };
-
-    const { data, error } = await supabaseServer
-      .from('games')
-      .update(updates)
-      .eq('id', id!)
-      .select()
-      .maybeSingle();
-
-    if (error) {
-      console.warn('Supabase games update notice:', error.message);
-    }
-
-    const updatedGame = {
-      id,
-      title: title || data?.title,
-      category: category || data?.category || 'Speaking',
-      cefrLevel: cefrLevel || data?.cefr_level || 'B1 Intermediate',
-      description: description !== undefined ? description : data?.description,
       questionsCount,
       xpReward,
-      filePath: fileUrl || data?.file_url,
+      filePath: fileUrl,
       isCustom: true,
       isPopular: true,
     };
+
+    await upsertCloudGame(updatedGame);
+
+    await supabaseServer
+      .from('games')
+      .upsert([
+        {
+          id: id!,
+          title,
+          category,
+          cefr_level: cefrLevel,
+          description,
+          questions_count: questionsCount,
+          xp_reward: xpReward,
+          file_url: fileUrl,
+          is_custom: true,
+        },
+      ]);
 
     return NextResponse.json({
       success: true,
@@ -247,19 +323,32 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    const id = searchParams.get('id');
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (session.role !== 'teacher' && session.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Forbidden: teacher or admin access required' },
+        { status: 403 }
+      );
+    }
 
-    if (!id || typeof id !== 'string' || id.length > 100) {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id')?.trim();
+
+    if (!id || id.length > 100) {
       return NextResponse.json({ error: 'Valid Game ID required' }, { status: 400 });
     }
 
-    const { error } = await supabaseServer.from('games').delete().eq('id', id);
-    if (error) {
-      return safeErrorResponse(error, 'Failed to remove game from cloud catalog', 500);
-    }
+    const next = await deleteCloudGame(id);
+    await supabaseServer.from('games').delete().eq('id', id);
 
-    return NextResponse.json({ success: true, message: 'Game removed from cloud catalog' });
+    return NextResponse.json({
+      success: true,
+      deletedIds: next.deletedIds,
+      message: 'Game removed from cloud catalog',
+    });
   } catch (err: any) {
     return safeErrorResponse(err, 'Failed to remove game', 500);
   }

@@ -338,20 +338,31 @@ export function validateGameInput(
     errors.push('title must be between 2 and 100 characters');
   }
 
-  if (typeof body.fileUrl !== 'string' || !body.fileUrl.startsWith('https://')) {
-    errors.push('fileUrl must be a secure HTTPS URL');
+  if (typeof body.fileUrl !== 'string' || !body.fileUrl.trim()) {
+    errors.push('fileUrl is required');
   } else {
-    try {
-      const u = new URL(body.fileUrl);
-      const isAllowed =
-        u.hostname.endsWith('.supabase.co') ||
-        u.hostname.endsWith('.vercel.app') ||
-        u.hostname === 'localhost';
-      if (!isAllowed) {
-        errors.push('fileUrl origin is not an authorized cloud storage domain');
+    const trimmedUrl = body.fileUrl.trim();
+    const isInternalGamePath =
+      (trimmedUrl.startsWith('/games/') || trimmedUrl.startsWith('/api/game-runner')) &&
+      !trimmedUrl.includes('..');
+
+    if (!isInternalGamePath) {
+      if (!trimmedUrl.startsWith('https://')) {
+        errors.push('fileUrl must be a secure HTTPS URL or internal /games/ path');
+      } else {
+        try {
+          const u = new URL(trimmedUrl);
+          const isAllowed =
+            u.hostname.endsWith('.supabase.co') ||
+            u.hostname.endsWith('.vercel.app') ||
+            u.hostname === 'localhost';
+          if (!isAllowed) {
+            errors.push('fileUrl origin is not an authorized cloud storage domain');
+          }
+        } catch {
+          errors.push('fileUrl format is invalid');
+        }
       }
-    } catch {
-      errors.push('fileUrl format is invalid');
     }
   }
 

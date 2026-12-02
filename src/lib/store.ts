@@ -141,6 +141,7 @@ export interface AppState {
   addGame: (game: GameItem) => void;
   deleteGame: (id: string) => void;
   updateGame: (id: string, updated: Partial<GameItem>) => void;
+  applyRemoteGameDeletions: (deletedIds: string[]) => void;
   
   // Student Management Actions
   addStudent: (student: Omit<StudentRecord, 'id'> & { id?: string }) => void;
@@ -459,9 +460,25 @@ export const useAppStore = create<AppState>()(
         deletedGameIds: [...new Set([...(state.deletedGameIds || []), id])],
       })),
 
-      updateGame: (id, updated) => set((state) => ({
-        customGames: (state.customGames || []).map((g) => g.id === id ? { ...g, ...updated } : g),
-      })),
+      updateGame: (id, updated) => set((state) => {
+        const list = state.customGames || [];
+        const exists = list.some((g) => g.id === id);
+        return {
+          customGames: exists
+            ? list.map((g) => (g.id === id ? { ...g, ...updated } : g))
+            : [{ ...(updated as GameItem), id }, ...list],
+          deletedGameIds: (state.deletedGameIds || []).filter((gid) => gid !== id),
+        };
+      }),
+
+      applyRemoteGameDeletions: (deletedIds) => set((state) => {
+        if (!deletedIds || deletedIds.length === 0) return state;
+        const delSet = new Set(deletedIds);
+        return {
+          customGames: (state.customGames || []).filter((g) => !delSet.has(g.id)),
+          deletedGameIds: [...new Set([...(state.deletedGameIds || []), ...deletedIds])],
+        };
+      }),
 
       addNotification: (item) => set((state) => ({
         notifications: [

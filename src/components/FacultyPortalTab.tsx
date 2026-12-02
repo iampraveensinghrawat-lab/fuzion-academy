@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useAppStore, StudentRecord, FeePaymentRecord } from '@/lib/store';
 import { useAuthStore } from '@/lib/authStore';
 import { useStudentRealtimeSync } from '@/lib/useStudentRealtimeSync';
+import { GAMES_CATALOG, GAME_CATEGORIES } from '@/lib/gamesData';
 import { supabase } from '@/lib/supabase';
 import {
   Users,
@@ -48,6 +49,8 @@ export default function FacultyPortalTab() {
     addGame,
     deleteGame,
     updateGame,
+    deletedGameIds,
+    applyRemoteGameDeletions,
     openGame,
     setActiveTab,
   } = useAppStore();
@@ -125,6 +128,9 @@ export default function FacultyPortalTab() {
   const [hwAssigning, setHwAssigning] = useState(false);
   const [hwFeedback, setHwFeedback] = useState<{ text: string; ok: boolean } | null>(null);
   const [cloudHomeworks, setCloudHomeworks] = useState<any[]>([]);
+  const [cloudGamesList, setCloudGamesList] = useState<any[]>([]);
+  const [gameManageSearch, setGameManageSearch] = useState('');
+  const [gameManageCategory, setGameManageCategory] = useState('All Categories (100+)');
 
   // Fetch live cloud quizzes, games, materials, and homework on mount
   useEffect(() => {
@@ -149,11 +155,15 @@ export default function FacultyPortalTab() {
       })
       .catch((err) => console.warn('Cloud homework fetch notice:', err));
 
-    fetch('/api/games')
-      .then((res) => res.json())
+    fetch(`/api/games?t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data.games && Array.isArray(data.games)) {
-          data.games.forEach((g: any) => addGame(g));
+        if (!data) return;
+        if (Array.isArray(data.deletedIds) && data.deletedIds.length > 0) {
+          applyRemoteGameDeletions(data.deletedIds);
+        }
+        if (Array.isArray(data.games)) {
+          setCloudGamesList(data.games);
         }
       })
       .catch((err) => console.warn('Cloud games fetch notice:', err));
@@ -344,11 +354,20 @@ export default function FacultyPortalTab() {
       return;
     }
     try {
-      await fetch(`/api/games?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/games?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || 'Could not delete game from server.');
+        return;
+      }
+      deleteGame(id);
+      setCloudGamesList((prev) => prev.filter((g) => g.id !== id));
     } catch (e) {
       console.warn('Delete game notice:', e);
     }
-    deleteGame(id);
   };
 
   const handleModalReplaceGame = async (e: React.FormEvent) => {
@@ -359,62 +378,39 @@ export default function FacultyPortalTab() {
     setReplaceGameError('');
 
     try {
-      let publicUrl = replacingGame.filePath;
-
-      if (replaceGameFile && supabase) {
-        const timestamp = Date.now();
-        const cleanName = replaceGameFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const storagePath = `${timestamp}_${cleanName}`;
-
-        const { error: uploadErr } = await supabase.storage
-          .from('games')
-          .upload(storagePath, replaceGameFile, {
-            contentType: 'text/html',
-            upsert: true,
-          });
-
-        if (uploadErr) {
-          throw new Error(`Cloud storage upload failed: ${uploadErr.message}`);
-        }
-
-        const { data: urlData } = supabase.storage
-          .from('games')
-          .getPublicUrl(storagePath);
-
-        publicUrl = urlData.publicUrl;
+      const formData = new FormData();
+      formData.append('id', replacingGame.id);
+      formData.append('title', replaceGameTitle.trim() || replacingGame.title);
+      formData.append('category', replaceGameCategory);
+      formData.append('cefrLevel', replaceGameCefrLevel);
+      formData.append('description', replaceGameDescription.trim());
+      formData.append('questionsCount', String(replaceGameQuestionsCount));
+      formData.append('xpReward', String(replaceGameXpReward));
+      formData.append('fileUrl', replacingGame.filePath);
+      if (replaceGameFile) {
+        formData.append('file', replaceGameFile);
       }
 
-      const updatedPayload = {
-        id: replacingGame.id,
-        title: replaceGameTitle.trim() || replacingGame.title,
-        category: replaceGameCategory,
-        cefrLevel: replaceGameCefrLevel,
-        description: replaceGameDescription.trim(),
-        questionsCount: replaceGameQuestionsCount,
-        xpReward: replaceGameXpReward,
-        fileUrl: publicUrl,
-      };
-
-      await fetch('/api/games', {
+      const res = await fetch('/api/games', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedPayload),
+        credentials: 'include',
+        body: formData,
       });
 
-      const updatedGame = {
-        id: replacingGame.id,
-        title: replaceGameTitle.trim() || replacingGame.title,
-        category: replaceGameCategory,
-        cefrLevel: replaceGameCefrLevel,
-        description: replaceGameDescription.trim(),
-        questionsCount: replaceGameQuestionsCount,
-        xpReward: replaceGameXpReward,
-        filePath: publicUrl,
-        isCustom: true,
-        isPopular: true,
-      };
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.game) {
+        throw new Error(data.error || 'Failed to update / replace game');
+      }
+
+      const updatedGame = data.game;
 
       updateGame(replacingGame.id, updatedGame);
+      setCloudGamesList((prev) => {
+        const exists = prev.some((g) => g.id === replacingGame.id);
+        return exists
+          ? prev.map((g) => (g.id === replacingGame.id ? updatedGame : g))
+          : [updatedGame, ...prev];
+      });
       setReplacingGame(null);
     } catch (err: any) {
       setReplaceGameError(err.message || 'Failed to replace game');
@@ -578,6 +574,7 @@ export default function FacultyPortalTab() {
         const res = await fetch('/api/games', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
           body: JSON.stringify({
             title: cleanTitle,
             category: gameCategory,
@@ -611,6 +608,7 @@ export default function FacultyPortalTab() {
 
           const res = await fetch('/api/games', {
             method: 'POST',
+            credentials: 'include',
             body: formData,
           });
           const resText = await res.text();
@@ -2021,88 +2019,141 @@ export default function FacultyPortalTab() {
             </div>
           </form>
 
-          {/* Uploaded Custom Games Catalog */}
-          <div className="pt-6 border-t border-gray-100 space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-extrabold text-sm sm:text-base text-gray-900 flex items-center gap-2">
-                  <Gamepad2 className="w-4 h-4 text-indigo-600" />
-                  <span>Faculty Uploaded Games ({customGames.length})</span>
-                </h3>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  Games added here appear immediately across student and teacher accounts.
-                </p>
-              </div>
-            </div>
+          {/* Manage All Games Catalog (Custom + Built-in 100+ Games) */}
+          {(() => {
+            const mergedCustom = [...cloudGamesList, ...(customGames || [])];
+            const uniqueOverrides = Array.from(new Map(mergedCustom.map((g) => [g.id, g])).values());
+            const overrideIds = new Set(uniqueOverrides.map((g) => g.id));
+            const allManagedGames = [
+              ...uniqueOverrides,
+              ...GAMES_CATALOG.filter((g) => !overrideIds.has(g.id)),
+            ].filter((g) => !(deletedGameIds || []).includes(g.id));
 
-            {customGames.length === 0 ? (
-              <div className="p-8 text-center bg-gray-50 rounded-2xl border border-gray-100">
-                <p className="text-xs font-medium text-gray-500">
-                  No custom games uploaded yet. Select an HTML file above (e.g. <span className="font-semibold text-gray-700">speaking_arena.html</span>) and click &ldquo;Upload &amp; Publish&rdquo;!
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {customGames.map((game) => (
-                  <div
-                    key={game.id}
-                    className="p-4 bg-white rounded-2xl border border-indigo-100 shadow-sm hover:border-indigo-300 transition-all flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
-                          {game.category}
-                        </span>
-                        <span className="text-[10px] font-bold text-gray-400">
-                          {game.cefrLevel}
-                        </span>
-                      </div>
-                      <h4 className="font-bold text-sm text-gray-900 line-clamp-1">
-                        {game.title}
-                      </h4>
-                      <p className="text-xs text-gray-500 mt-1 line-clamp-2">
-                        {game.description}
-                      </p>
-                      <div className="flex items-center gap-2 mt-3 text-[11px] font-semibold text-indigo-700">
-                        <Award className="w-3.5 h-3.5" />
-                        <span>+{game.xpReward} XP Reward</span>
-                        <span className="text-gray-300">•</span>
-                        <span>{game.questionsCount} Questions</span>
-                      </div>
-                    </div>
+            const filteredManagedGames = allManagedGames.filter((g) => {
+              const matchesCat =
+                gameManageCategory === 'All Categories (100+)' || g.category === gameManageCategory;
+              const matchesSearch =
+                !gameManageSearch.trim() ||
+                g.title.toLowerCase().includes(gameManageSearch.toLowerCase()) ||
+                (g.description || '').toLowerCase().includes(gameManageSearch.toLowerCase());
+              return matchesCat && matchesSearch;
+            });
 
-                    <div className="flex items-center gap-2 mt-4 pt-3 border-t border-gray-50">
-                      <button
-                        type="button"
-                        onClick={() => openGame(game)}
-                        className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Play Game</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openReplaceGameModal(game)}
-                        className="py-2 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold flex items-center justify-center gap-1 transition-colors"
-                        title="Replace this activity or upload new HTML file"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>Replace</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteGame(game.id, game.title)}
-                        className="p-2 rounded-xl text-rose-500 hover:bg-rose-50 hover:text-rose-700 transition-colors"
-                        title="Delete Game"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+            return (
+              <div className="pt-6 border-t border-gray-100 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-extrabold text-sm sm:text-base text-gray-900 flex items-center gap-2">
+                      <Gamepad2 className="w-4 h-4 text-indigo-600" />
+                      <span>Manage All Games ({filteredManagedGames.length})</span>
+                    </h3>
+                    <p className="text-xs text-gray-500 mt-0.5">
+                      Edit details, replace the HTML game file, or delete any game across all student accounts.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={gameManageCategory}
+                      onChange={(e) => setGameManageCategory(e.target.value)}
+                      className="px-3 py-2 rounded-xl border border-gray-200 text-xs font-semibold bg-white text-gray-700"
+                    >
+                      {GAME_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        placeholder="Search all games..."
+                        value={gameManageSearch}
+                        onChange={(e) => setGameManageSearch(e.target.value)}
+                        className="pl-8 pr-3 py-2 rounded-xl border border-gray-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
                     </div>
                   </div>
-                ))}
+                </div>
+
+                {filteredManagedGames.length === 0 ? (
+                  <div className="p-8 text-center bg-gray-50 rounded-2xl border border-gray-100">
+                    <p className="text-xs font-medium text-gray-500">
+                      No games found matching your filter.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {filteredManagedGames.map((game) => (
+                      <div
+                        key={game.id}
+                        className="p-4 bg-white rounded-2xl border border-indigo-100 shadow-sm hover:border-indigo-300 transition-all flex flex-col justify-between"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between mb-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                                {game.category}
+                              </span>
+                              {game.isCustom && (
+                                <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                                  Custom / Updated
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] font-bold text-gray-400">
+                              {game.cefrLevel}
+                            </span>
+                          </div>
+                          <h4 className="font-bold text-sm text-gray-900 line-clamp-1">
+                            {game.title}
+                          </h4>
+                          <p className="text-xs text-gray-500 mt-1 line-clamp-2">
+                            {game.description}
+                          </p>
+                          <div className="flex items-center gap-2 mt-3 text-[11px] font-semibold text-indigo-700">
+                            <Award className="w-3.5 h-3.5" />
+                            <span>+{game.xpReward} XP Reward</span>
+                            <span className="text-gray-300">•</span>
+                            <span>{game.questionsCount} Questions</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 mt-4 pt-3 border-t border-gray-50">
+                          <button
+                            type="button"
+                            onClick={() => openGame(game)}
+                            className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>Play Game</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openReplaceGameModal(game)}
+                            className="py-2 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold flex items-center justify-center gap-1 transition-colors"
+                            title="Edit details or replace HTML file"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Edit / Replace</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteGame(game.id, game.title)}
+                            className="p-2 rounded-xl bg-rose-50 text-rose-500 hover:bg-rose-100 hover:text-rose-700 transition-colors"
+                            title="Delete Game"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
         </div>
       )}
 

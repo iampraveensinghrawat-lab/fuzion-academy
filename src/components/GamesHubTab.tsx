@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '@/lib/store';
-import { supabase } from '@/lib/supabase';
+import { useAuthStore } from '@/lib/authStore';
 import {
   GAMES_CATALOG,
   GAME_CATEGORIES,
@@ -11,7 +11,10 @@ import {
 import { Search, ListChecks, Play, Sparkles, Trash2, RefreshCw, Loader2, X, Upload } from 'lucide-react';
 
 export default function GamesHubTab() {
-  const { openGame, customGames, addGame, deleteGame, updateGame, deletedGameIds, currentRole } = useAppStore();
+  const { openGame, customGames, deleteGame, updateGame, applyRemoteGameDeletions, deletedGameIds, currentRole } = useAppStore();
+  const { currentUser } = useAuthStore();
+  const activeRole = currentUser?.role || currentRole;
+  const isStaff = activeRole === 'teacher' || activeRole === 'admin';
   const [cloudGames, setCloudGames] = useState<GameItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All Categories (100+)');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -30,16 +33,20 @@ export default function GamesHubTab() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
-    // Fetch live games from Supabase cloud database across all devices
-    fetch('/api/games')
-      .then((res) => res.json())
+    // Fetch live games + cloud deletions across all devices
+    fetch(`/api/games?t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data.games && Array.isArray(data.games)) {
+        if (!data) return;
+        if (Array.isArray(data.deletedIds) && data.deletedIds.length > 0) {
+          applyRemoteGameDeletions(data.deletedIds);
+        }
+        if (Array.isArray(data.games)) {
           setCloudGames(data.games);
         }
       })
       .catch((err) => console.warn('Cloud games fetch notice:', err));
-  }, []);
+  }, [applyRemoteGameDeletions]);
 
   // Merge: Cloud games take precedence, then local custom games, then pre-bundled catalog
   const mergedCustom = [...cloudGames, ...(customGames || [])];
@@ -77,12 +84,20 @@ export default function GamesHubTab() {
     }
     setDeletingId(id);
     try {
-      await fetch(`/api/games?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/games?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || 'Could not remove game on server.');
+        return;
+      }
+      deleteGame(id);
+      setCloudGames((prev) => prev.filter((g) => g.id !== id));
     } catch (err: any) {
       console.warn('Delete game API notice:', err);
     } finally {
-      deleteGame(id);
-      setCloudGames((prev) => prev.filter((g) => g.id !== id));
       setDeletingId(null);
     }
   };
@@ -95,61 +110,31 @@ export default function GamesHubTab() {
     setReplaceError('');
 
     try {
-      let publicUrl = replacingGame.filePath;
-
-      // If a new HTML file is provided, upload directly to Supabase storage
-      if (replaceFile && supabase) {
-        const timestamp = Date.now();
-        const cleanName = replaceFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const storagePath = `${timestamp}_${cleanName}`;
-
-        const { error: uploadErr } = await supabase.storage
-          .from('games')
-          .upload(storagePath, replaceFile, {
-            contentType: 'text/html',
-            upsert: true,
-          });
-
-        if (uploadErr) {
-          throw new Error(`Cloud storage upload failed: ${uploadErr.message}`);
-        }
-
-        const { data: urlData } = supabase.storage
-          .from('games')
-          .getPublicUrl(storagePath);
-
-        publicUrl = urlData.publicUrl;
+      const formData = new FormData();
+      formData.append('id', replacingGame.id);
+      formData.append('title', replaceTitle.trim() || replacingGame.title);
+      formData.append('category', replaceCategory);
+      formData.append('cefrLevel', replaceCefrLevel);
+      formData.append('description', replaceDescription.trim());
+      formData.append('questionsCount', String(replaceQuestionsCount));
+      formData.append('xpReward', String(replaceXpReward));
+      formData.append('fileUrl', replacingGame.filePath);
+      if (replaceFile) {
+        formData.append('file', replaceFile);
       }
 
-      const updatedPayload = {
-        id: replacingGame.id,
-        title: replaceTitle.trim() || replacingGame.title,
-        category: replaceCategory,
-        cefrLevel: replaceCefrLevel,
-        description: replaceDescription.trim(),
-        questionsCount: replaceQuestionsCount,
-        xpReward: replaceXpReward,
-        fileUrl: publicUrl,
-      };
-
-      await fetch('/api/games', {
+      const res = await fetch('/api/games', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedPayload),
+        credentials: 'include',
+        body: formData,
       });
 
-      const updatedGame: GameItem = {
-        id: replacingGame.id,
-        title: replaceTitle.trim() || replacingGame.title,
-        category: replaceCategory,
-        cefrLevel: replaceCefrLevel,
-        description: replaceDescription.trim(),
-        questionsCount: replaceQuestionsCount,
-        xpReward: replaceXpReward,
-        filePath: publicUrl,
-        isCustom: true,
-        isPopular: true,
-      };
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.game) {
+        throw new Error(data.error || 'Failed to update game');
+      }
+
+      const updatedGame: GameItem = data.game;
 
       updateGame(replacingGame.id, updatedGame);
       setCloudGames((prev) => {
@@ -270,21 +255,21 @@ export default function GamesHubTab() {
                   <span>Play &amp; Earn XP</span>
                 </button>
 
-                {(currentRole === 'teacher' || currentRole === 'admin') && (
+                {isStaff && (
                   <>
                     <button
                       onClick={() => openReplaceModal(game)}
                       className="py-2.5 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold flex items-center justify-center gap-1 transition-colors"
-                      title="Replace with another HTML game or update details"
+                      title="Edit details or replace HTML game file"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Replace</span>
+                      <span className="hidden sm:inline">Edit / Replace</span>
                     </button>
                     <button
                       onClick={() => handleDeleteGame(game.id, game.title)}
                       disabled={deletingId === game.id}
                       className="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold flex items-center justify-center gap-1 transition-colors disabled:opacity-50"
-                      title="Remove this game activity"
+                      title="Delete this game activity"
                     >
                       {deletingId === game.id ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -306,8 +291,8 @@ export default function GamesHubTab() {
         </div>
       )}
 
-      {/* Replace Activity Modal */}
-      {replacingGame && (
+      {/* Replace Activity Modal (Faculty / Admin only) */}
+      {isStaff && replacingGame && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in">
           <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 sm:p-8 space-y-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
