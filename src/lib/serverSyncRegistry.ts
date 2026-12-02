@@ -282,9 +282,37 @@ async function readFromStorage(): Promise<
 > {
   try {
     const bucket = supabaseServer.storage.from(STORAGE_BUCKET);
+
+    // Always prefer authenticated service-role download() to bypass public CDN staleness
+    const { data: blob, error: dlError } = await bucket.download(STORAGE_PATH);
+    if (!dlError && blob) {
+      const text = await blob.text();
+      const parsed = JSON.parse(text) as Partial<CloudSyncPayload>;
+      if (parsed && Array.isArray(parsed.users)) {
+        return {
+          status: 'found',
+          data: {
+            users: parsed.users,
+            deletedKeys: Array.isArray(parsed.deletedKeys) ? parsed.deletedKeys : [],
+          },
+        };
+      }
+    }
+
+    // Distinguish missing object vs unreachable storage
+    const { data: listData, error: listError } = await bucket.list('system', {
+      search: 'fuzion-users-sync.json',
+    });
+    if (!listError) {
+      const exists = (listData || []).some((item) => item.name === 'fuzion-users-sync.json');
+      if (!exists) {
+        return { status: 'missing' };
+      }
+    }
+
+    // Fallback to cache-busted public URL if download() failed transiently
     const { data: publicUrlData } = bucket.getPublicUrl(STORAGE_PATH);
     const cacheBustedUrl = `${publicUrlData.publicUrl}?t=${Date.now()}`;
-
     const res = await fetch(cacheBustedUrl, {
       cache: 'no-store',
       headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
@@ -301,34 +329,6 @@ async function readFromStorage(): Promise<
           },
         };
       }
-    }
-
-    // If public URL returned 400/404, verify whether the object actually exists via list/download
-    if (res.status === 400 || res.status === 404) {
-      const { data: listData, error: listError } = await bucket.list('system', {
-        search: 'fuzion-users-sync.json',
-      });
-      if (listError) {
-        return { status: 'error' };
-      }
-      const exists = (listData || []).some((item) => item.name === 'fuzion-users-sync.json');
-      if (!exists) {
-        return { status: 'missing' };
-      }
-      // File exists (e.g. private bucket), fall back to authenticated download()
-      const { data: blob, error: dlError } = await bucket.download(STORAGE_PATH);
-      if (dlError || !blob) {
-        return { status: 'error' };
-      }
-      const text = await blob.text();
-      const parsed = JSON.parse(text) as Partial<CloudSyncPayload>;
-      return {
-        status: 'found',
-        data: {
-          users: Array.isArray(parsed.users) ? parsed.users : [],
-          deletedKeys: Array.isArray(parsed.deletedKeys) ? parsed.deletedKeys : [],
-        },
-      };
     }
 
     return { status: 'error' };
@@ -649,6 +649,14 @@ function getMemoryResetTokens(): StoredResetToken[] {
 async function readResetTokensFromStorage(): Promise<StoredResetToken[]> {
   try {
     const bucket = supabaseServer.storage.from(STORAGE_BUCKET);
+    const { data: blob, error } = await bucket.download(RESET_TOKENS_PATH);
+    if (!error && blob) {
+      const parsed = JSON.parse(await blob.text()) as { tokens?: StoredResetToken[] };
+      if (Array.isArray(parsed.tokens)) {
+        globalForResetCache.__fuzionPersistentResetTokens = parsed.tokens;
+        return parsed.tokens;
+      }
+    }
     const { data: pubData } = bucket.getPublicUrl(RESET_TOKENS_PATH);
     if (pubData?.publicUrl) {
       const res = await fetch(`${pubData.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
@@ -658,14 +666,6 @@ async function readResetTokensFromStorage(): Promise<StoredResetToken[]> {
           globalForResetCache.__fuzionPersistentResetTokens = parsed.tokens;
           return parsed.tokens;
         }
-      }
-    }
-    const { data: blob, error } = await bucket.download(RESET_TOKENS_PATH);
-    if (!error && blob) {
-      const parsed = JSON.parse(await blob.text()) as { tokens?: StoredResetToken[] };
-      if (Array.isArray(parsed.tokens)) {
-        globalForResetCache.__fuzionPersistentResetTokens = parsed.tokens;
-        return parsed.tokens;
       }
     }
   } catch {

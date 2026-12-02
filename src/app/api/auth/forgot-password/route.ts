@@ -1,11 +1,9 @@
-import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { validateForgotPasswordInput } from '@/lib/security/validator';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
-import { getCloudRegistry, savePasswordResetToken } from '@/lib/serverSyncRegistry';
+import { getCloudRegistry } from '@/lib/serverSyncRegistry';
 import { isEmailDeliveryConfigured, sendPasswordResetEmail } from '@/lib/emailSender';
-
-const RESET_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
+import { computePasswordTag, signPasswordResetToken } from '@/lib/security/resetToken';
 
 function resolveAppOrigin(req: Request): string {
   const configuredUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim();
@@ -71,20 +69,18 @@ export async function POST(req: Request) {
       });
     }
 
-    const rawToken = crypto.randomBytes(32).toString('hex');
-    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-
-    await savePasswordResetToken({
-      tokenHash,
+    const signedToken = signPasswordResetToken({
       email: matchedUser.email.toLowerCase(),
       role: matchedUser.role,
-      expiresAt: Date.now() + RESET_TOKEN_TTL_MS,
+      pwTag: computePasswordTag(matchedUser.passwordHash),
     });
 
     const origin = resolveAppOrigin(req);
-    const resetUrl = `${origin}/auth/reset-password?token=${rawToken}&email=${encodeURIComponent(
-      matchedUser.email
-    )}&role=${encodeURIComponent(matchedUser.role)}`;
+    const resetUrl = `${origin}/auth/reset-password?token=${encodeURIComponent(
+      signedToken
+    )}&email=${encodeURIComponent(matchedUser.email)}&role=${encodeURIComponent(
+      matchedUser.role
+    )}`;
 
     const mailResult = await sendPasswordResetEmail({
       to: matchedUser.email,
@@ -106,7 +102,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
-      message: `Password reset link sent to ${matchedUser.email}. Please check your Gmail Inbox (and Spam/Promotions folder). Link expires in 15 minutes.`,
+      message: `Password reset link sent to ${matchedUser.email}. Please check your Gmail Inbox (and Spam/Promotions folder). Link expires in 30 minutes.`,
     });
   } catch (error: any) {
     return safeErrorResponse(error, 'Password reset request failed', 500);

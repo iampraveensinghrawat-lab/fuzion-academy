@@ -101,6 +101,7 @@ export interface AppState {
 
   // Management Hub data
   students: StudentRecord[];
+  studentsHydrated: boolean;
   speakingHistory: SpeakingAssessmentRecord[];
   
   // Homework & Assignments
@@ -212,78 +213,9 @@ export const useAppStore = create<AppState>()(
       deletedGameIds: [],
       deletedStudentKeys: [],
 
-      // Initial Student Records matching Screenshot 2026-11-04 004922.png
-      students: [
-        {
-          id: 'std-1',
-          name: 'Rahul Sharma',
-          batch: 'B1-Evening',
-          attendance: 92,
-          testMarks: '88/100',
-          xp: 420,
-          status: 'Active',
-          remarks: 'Outstanding fluency and vocabulary usage during roleplay drills. Needs slight focus on past continuous tenses.',
-          cefrLevel: 'B1 Intermediate',
-          email: 'student@fuzion.com',
-          phone: '+91 98765 43210',
-        },
-        {
-          id: 'std-2',
-          name: 'Priya Singh',
-          batch: 'B1-Evening',
-          attendance: 96,
-          testMarks: '94/100',
-          xp: 680,
-          status: 'Active',
-          remarks: 'Consistently top performer in grammar and sentence construction. Exceptional confidence in public speaking.',
-          cefrLevel: 'B2 Upper Intermediate',
-          email: 'priya@fuzion.com',
-        },
-        {
-          id: 'std-3',
-          name: 'Aman Verma',
-          batch: 'A2-Morning',
-          attendance: 85,
-          testMarks: '76/100',
-          xp: 310,
-          remarks: 'Needs regular practice on prepositions and past tense verb endings. Pronunciation is progressing nicely.',
-          cefrLevel: 'A2 Elementary',
-          email: 'aman.verma@example.com',
-        },
-        {
-          id: 'std-4',
-          name: 'Neha Gupta',
-          batch: 'B2-Advanced',
-          attendance: 98,
-          testMarks: '95/100',
-          xp: 850,
-          remarks: 'Exceptional public speaking and debate skills. Ready for advanced corporate presentation scenarios.',
-          cefrLevel: 'C1 Advanced',
-          email: 'neha.gupta@example.com',
-        },
-        {
-          id: 'std-5',
-          name: 'Deepak Kumar',
-          batch: 'A2-Morning',
-          attendance: 88,
-          testMarks: '80/100',
-          xp: 290,
-          remarks: 'Shows great enthusiasm during interactive games. Recommend daily speaking wheel practice.',
-          cefrLevel: 'A2 Elementary',
-          email: 'deepak.kumar@example.com',
-        },
-        {
-          id: 'std-6',
-          name: 'Simran Kaur',
-          batch: 'IELTS-Batch',
-          attendance: 94,
-          testMarks: '91/100',
-          xp: 720,
-          remarks: 'Excellent grasp of phrasal verbs and academic idioms. Band score progression is on target for 7.5+.',
-          cefrLevel: 'B2 Upper Intermediate',
-          email: 'simran.kaur@example.com',
-        },
-      ],
+      // Live student roster hydrated strictly from cloud /api/students (never pre-seeded with mock students)
+      students: [],
+      studentsHydrated: false,
 
       speakingHistory: [
         {
@@ -438,6 +370,7 @@ export const useAppStore = create<AppState>()(
 
         return {
           students: deduplicateStudentRecords(reconciled),
+          studentsHydrated: true,
           deletedStudentKeys: Array.from(mergedDeleted),
         };
       }),
@@ -538,7 +471,7 @@ export const useAppStore = create<AppState>()(
     {
       name: 'fuzion-academy-storage',
       partialize: (state) => {
-        const { students, ...rest } = state;
+        const { students, studentsHydrated, ...rest } = state;
         return rest;
       },
     }

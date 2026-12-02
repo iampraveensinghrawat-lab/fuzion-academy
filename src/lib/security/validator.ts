@@ -218,8 +218,8 @@ export function validateResetPasswordInput(body: any): ValidationResult<{
   if (!body || typeof body !== 'object') {
     return { success: false, errors: ['Request body must be a JSON object'] };
   }
-  if (typeof body.token !== 'string' || body.token.length < 5 || body.token.length > 256) {
-    errors.push('token must be between 5 and 256 characters');
+  if (typeof body.token !== 'string' || body.token.length < 5 || body.token.length > 512) {
+    errors.push('token must be between 5 and 512 characters');
   }
   if (typeof body.newPassword !== 'string' || body.newPassword.length < 6 || body.newPassword.length > 128) {
     errors.push('newPassword must be between 6 and 128 characters');

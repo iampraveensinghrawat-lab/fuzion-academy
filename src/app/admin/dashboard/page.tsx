@@ -32,6 +32,7 @@ export default function AdminDashboardPage() {
   const router = useRouter();
   const {
     accounts,
+    accountsHydrated,
     auditLogs,
     approveTeacher,
     rejectTeacher,
@@ -130,7 +131,10 @@ export default function AdminDashboardPage() {
     const params = new URLSearchParams();
     params.set('id', user.id);
     if (user.email) params.set('email', user.email);
-    await fetch(`/api/users?${params.toString()}`, { method: 'DELETE' }).catch(() => {});
+    await fetch(`/api/users?${params.toString()}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    }).catch(() => {});
   };
 
   const handleLogout = () => {
@@ -138,16 +142,17 @@ export default function AdminDashboardPage() {
     router.push('/auth');
   };
 
-  const pendingTeachers = accounts.filter(
+  const syncedAccounts = accountsHydrated ? accounts : [];
+  const pendingTeachers = syncedAccounts.filter(
     (a) => a.role === 'teacher' && a.status === 'pending_approval'
   );
-  const activeTeachers = accounts.filter(
+  const activeTeachers = syncedAccounts.filter(
     (a) => a.role === 'teacher' && a.status === 'active'
   );
-  const parentAccounts = accounts.filter((a) => a.role === 'parent');
-  const studentAccounts = accounts.filter((a) => a.role === 'student');
+  const parentAccounts = syncedAccounts.filter((a) => a.role === 'parent');
+  const studentAccounts = syncedAccounts.filter((a) => a.role === 'student');
 
-  const filteredUsers = accounts.filter((u) => {
+  const filteredUsers = syncedAccounts.filter((u) => {
     const matchesRole = roleFilter === 'All' || u.role === roleFilter;
     const matchesSearch =
       u.name.toLowerCase().includes(searchUser.toLowerCase()) ||

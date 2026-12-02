@@ -33,6 +33,7 @@ import {
 export default function FacultyPortalTab() {
   const {
     students,
+    studentsHydrated,
     addStudent,
     updateStudent,
     deleteStudent,
@@ -81,7 +82,10 @@ export default function FacultyPortalTab() {
       const params = new URLSearchParams();
       params.set('id', std.id);
       if (std.email) params.set('email', std.email);
-      await fetch(`/api/students?${params.toString()}`, { method: 'DELETE' });
+      await fetch(`/api/students?${params.toString()}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
     } catch (err) {
       console.warn('Remote student delete notice:', err);
     }
@@ -798,7 +802,9 @@ export default function FacultyPortalTab() {
           {/* Quick Stat Counters Card */}
           <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-4 sm:p-5 flex items-center justify-around gap-6 text-center min-w-[280px]">
             <div>
-              <div className="text-3xl font-black text-white">{students.length}</div>
+              <div className="text-3xl font-black text-white">
+                {studentsHydrated ? students.length : '...'}
+              </div>
               <div className="text-[11px] font-bold text-indigo-200 uppercase mt-0.5">Students</div>
             </div>
             <div className="w-px h-10 bg-white/20" />
@@ -1021,7 +1027,23 @@ export default function FacultyPortalTab() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 font-medium">
-                {filteredStudents.map((std) => {
+                {!studentsHydrated && filteredStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 px-4 text-center text-gray-500">
+                      <div className="inline-flex items-center gap-2 font-semibold">
+                        <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                        <span>Loading live student records...</span>
+                      </div>
+                    </td>
+                  </tr>
+                ) : filteredStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 px-4 text-center text-gray-500 font-semibold">
+                      No matching student records found.
+                    </td>
+                  </tr>
+                ) : (
+                filteredStudents.map((std) => {
                   const isEditing = editingStudentId === std.id;
                   return (
                     <tr key={std.id} className="hover:bg-gray-50/60 transition-colors">
@@ -1146,7 +1168,8 @@ export default function FacultyPortalTab() {
                       </td>
                     </tr>
                   );
-                })}
+                })
+                )}
               </tbody>
             </table>
           </div>

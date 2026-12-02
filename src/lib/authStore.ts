@@ -52,6 +52,7 @@ export interface PasswordResetToken {
 export interface AuthState {
   currentUser: UserAccount | null;
   accounts: UserAccount[];
+  accountsHydrated: boolean;
   auditLogs: AuditLog[];
   resetTokens: PasswordResetToken[];
 
@@ -222,6 +223,7 @@ export const useAuthStore = create<AuthState>()(
     (set, get) => ({
       currentUser: null,
       accounts: INITIAL_ACCOUNTS,
+      accountsHydrated: false,
       auditLogs: INITIAL_LOGS,
       resetTokens: [],
       deletedAccountKeys: [],
@@ -796,6 +798,7 @@ export const useAuthStore = create<AuthState>()(
 
         return {
           accounts: reconciled,
+          accountsHydrated: true,
           currentUser: nextCurrentUser,
           deletedAccountKeys: Array.from(mergedDeleted),
         };
