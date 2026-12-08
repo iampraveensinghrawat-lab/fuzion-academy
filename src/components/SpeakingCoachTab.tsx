@@ -42,6 +42,8 @@ export default function SpeakingCoachTab() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const audioBase64Ref = useRef<string>('');
+  const audioConversionPromiseRef = useRef<Promise<void> | null>(null);
+  const resolveAudioConversionRef = useRef<(() => void) | null>(null);
   const isRecordingRef = useRef<boolean>(false);
 
   // Initialize Speech Recognition with continuous stream & restart protection
@@ -104,6 +106,8 @@ export default function SpeakingCoachTab() {
     setRecordingSeconds(0);
     audioChunksRef.current = [];
     audioBase64Ref.current = '';
+    audioConversionPromiseRef.current = null;
+    resolveAudioConversionRef.current = null;
 
     // Request raw audio stream for high-fidelity acoustic analysis
     try {
@@ -111,6 +115,9 @@ export default function SpeakingCoachTab() {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         const mediaRecorder = new MediaRecorder(stream);
         mediaRecorderRef.current = mediaRecorder;
+        audioConversionPromiseRef.current = new Promise<void>((resolve) => {
+          resolveAudioConversionRef.current = resolve;
+        });
 
         mediaRecorder.ondataavailable = (event) => {
           if (event.data && event.data.size > 0) {
@@ -125,6 +132,12 @@ export default function SpeakingCoachTab() {
             if (reader.result && typeof reader.result === 'string') {
               audioBase64Ref.current = reader.result;
             }
+            resolveAudioConversionRef.current?.();
+            resolveAudioConversionRef.current = null;
+          };
+          reader.onerror = () => {
+            resolveAudioConversionRef.current?.();
+            resolveAudioConversionRef.current = null;
           };
           reader.readAsDataURL(audioBlob);
 
@@ -156,8 +169,16 @@ export default function SpeakingCoachTab() {
     }, 1000);
   };
 
+  const waitForAudioConversion = async (timeoutMs = 1500) => {
+    if (!audioConversionPromiseRef.current) return;
+    await Promise.race([
+      audioConversionPromiseRef.current,
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  };
+
   // Stop Recording
-  const stopRecording = () => {
+  const stopRecording = async (): Promise<void> => {
     isRecordingRef.current = false;
     setIsRecording(false);
     if (timerRef.current) clearInterval(timerRef.current);
@@ -171,7 +192,14 @@ export default function SpeakingCoachTab() {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       try {
         mediaRecorderRef.current.stop();
-      } catch (e) {}
+      } catch (e) {
+        resolveAudioConversionRef.current?.();
+        resolveAudioConversionRef.current = null;
+      }
+      await waitForAudioConversion();
+    } else {
+      resolveAudioConversionRef.current?.();
+      resolveAudioConversionRef.current = null;
     }
   };
 
@@ -180,7 +208,9 @@ export default function SpeakingCoachTab() {
     setErrorMessage('');
 
     if (isRecording) {
-      stopRecording();
+      await stopRecording();
+    } else if (audioConversionPromiseRef.current) {
+      await waitForAudioConversion();
     }
 
     const trimmedText = transcript.trim();

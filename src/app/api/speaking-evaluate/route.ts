@@ -148,9 +148,9 @@ export async function POST(req: Request) {
 
     // AI Models to try in priority sequence
     const modelsToTry = [
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.6-flash',
+      'gemini-3.5-flash',
     ];
 
     if (apiKey && apiKey.length > 5) {
@@ -186,10 +186,13 @@ export async function POST(req: Request) {
           });
 
           const geminiRes = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
             {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
+              },
               signal: AbortSignal.timeout(25_000),
               body: JSON.stringify({
                 systemInstruction: {
