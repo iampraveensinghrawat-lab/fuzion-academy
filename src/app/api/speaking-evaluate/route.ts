@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/security/session';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export const dynamic = 'force-dynamic';
@@ -82,11 +81,6 @@ Only output valid JSON. No markdown fences.`;
 
 export async function POST(req: Request) {
   try {
-    const session = getSessionFromRequest(req);
-    if (!session) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
-    }
-
     const contentLengthHeader = req.headers.get('content-length');
     if (contentLengthHeader) {
       const declaredBytes = Number(contentLengthHeader);
