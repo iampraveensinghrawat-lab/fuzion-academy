@@ -1,7 +1,21 @@
 import { NextResponse } from 'next/server';
+import { getSessionFromRequest } from '@/lib/security/session';
 import { safeErrorResponse } from '@/lib/security/errorHandler';
 
 export const dynamic = 'force-dynamic';
+
+const MAX_REQUEST_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_TRANSCRIPT_CHARS = 15_000;
+const MAX_AUDIO_BASE64_CHARS = 8_000_000;
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/ogg',
+  'audio/aac',
+]);
 
 function clampScore(value: unknown, min: number, max: number, fallback: number): number {
   const num = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -68,15 +82,55 @@ Only output valid JSON. No markdown fences.`;
 
 export async function POST(req: Request) {
   try {
-    const {
-      transcript: incomingTranscript,
-      audioBase64,
-      audioMimeType = 'audio/webm',
-      promptTitle,
-      category,
-      durationSeconds = 30,
-      accent = 'en-IN',
-    } = await req.json();
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+
+    const contentLengthHeader = req.headers.get('content-length');
+    if (contentLengthHeader) {
+      const declaredBytes = Number(contentLengthHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_REQUEST_BYTES) {
+        return NextResponse.json(
+          { error: 'Payload too large: speaking submission exceeds 10 MB limit' },
+          { status: 413 }
+        );
+      }
+    }
+
+    const body = await req.json();
+    const incomingTranscript = typeof body.transcript === 'string' ? body.transcript : '';
+    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64 : '';
+    const rawMime =
+      typeof body.audioMimeType === 'string' ? body.audioMimeType.trim().toLowerCase() : 'audio/webm';
+    const baseMime = rawMime.split(';')[0].trim();
+    const audioMimeType = ALLOWED_AUDIO_MIME_TYPES.has(baseMime) ? baseMime : 'audio/webm';
+    const promptTitle =
+      typeof body.promptTitle === 'string' ? body.promptTitle.trim().slice(0, 200) : undefined;
+    const category =
+      typeof body.category === 'string' ? body.category.trim().slice(0, 100) : undefined;
+    const durationSeconds =
+      typeof body.durationSeconds === 'number' && Number.isFinite(body.durationSeconds)
+        ? Math.min(Math.max(body.durationSeconds, 1), 3600)
+        : 30;
+    const accent =
+      typeof body.accent === 'string' && body.accent.trim()
+        ? body.accent.trim().slice(0, 32)
+        : 'en-IN';
+
+    if (incomingTranscript.length > MAX_TRANSCRIPT_CHARS) {
+      return NextResponse.json(
+        { error: `Transcript exceeds maximum allowed length of ${MAX_TRANSCRIPT_CHARS} characters.` },
+        { status: 413 }
+      );
+    }
+
+    if (audioBase64.length > MAX_AUDIO_BASE64_CHARS) {
+      return NextResponse.json(
+        { error: 'Audio recording exceeds maximum allowed size.' },
+        { status: 413 }
+      );
+    }
 
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     const durationMin = Math.max((durationSeconds || 30) / 60, 0.25);
@@ -94,9 +148,9 @@ export async function POST(req: Request) {
 
     // AI Models to try in priority sequence
     const modelsToTry = [
-      'gemini-3.5-flash-lite',
-      'gemini-3.5-flash',
-      'gemini-3.6-flash',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
     ];
 
     if (apiKey && apiKey.length > 5) {
@@ -136,6 +190,7 @@ export async function POST(req: Request) {
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
+              signal: AbortSignal.timeout(25_000),
               body: JSON.stringify({
                 systemInstruction: {
                   parts: [{ text: SYSTEM_INSTRUCTION }],
