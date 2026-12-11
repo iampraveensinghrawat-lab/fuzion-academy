@@ -1,13 +1,17 @@
+import crypto from 'crypto';
 import { supabaseServer } from '@/lib/supabaseServer';
+import { revokeUserSessions, setUserSessionVersion } from '@/lib/security/session';
 
 /**
  * Shared server-side registry for cross-route synchronization
  * between /api/students and /api/users.
  *
- * Persists { users, deletedKeys } in Supabase Storage
- * (`study-materials` bucket -> `system/fuzion-users-sync.json`)
- * when SQL tables (`students`, `user_accounts`) are absent (PGRST205).
- * Keeps `globalThis` only as an in-process cache when storage is unreachable.
+ * Primary persistence: normalized Supabase SQL tables
+ * (`public.user_accounts`, `public.student_profiles`, `public.teacher_profiles`,
+ * `public.parent_profiles`, `public.parent_student_links`, `public.password_reset_tokens`).
+ *
+ * Falls back to Supabase Storage (`study-materials` bucket) and `globalThis`
+ * in-process cache only when SQL tables are unreachable.
  */
 
 export interface FeePaymentRecord {
@@ -47,6 +51,7 @@ export interface SyncedUserRecord {
   relationship?: string;
   linkedStudentCodes?: string[];
   passwordHash?: string;
+  sessionVersion?: number;
   createdDate?: string;
 }
 
@@ -65,6 +70,65 @@ export interface CloudSyncPayload {
 const STORAGE_BUCKET = 'study-materials';
 const STORAGE_PATH = 'system/fuzion-users-sync.json';
 const RESET_TOKENS_PATH = 'system/fuzion-reset-tokens.json';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value?: string | null): value is string {
+  return Boolean(value && UUID_REGEX.test(value.trim()));
+}
+
+function toDeterministicUuid(seed: string): string {
+  const hash = crypto.createHash('sha256').update(seed.trim().toLowerCase()).digest();
+  // Set UUIDv4 version (0100) and RFC 4122 variant (10xx)
+  hash[6] = (hash[6] & 0x0f) | 0x40;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.toString('hex').slice(0, 32);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+function resolveUserUuid(id?: string, email?: string): string {
+  const cleanId = id?.trim();
+  if (isUuid(cleanId)) return cleanId.toLowerCase();
+  const seed = cleanId || email?.trim().toLowerCase() || crypto.randomUUID();
+  return toDeterministicUuid(seed);
+}
+
+type AccountStatus = 'active' | 'pending_approval' | 'disabled' | 'unverified';
+
+function normalizeAccountStatus(status?: string | null): AccountStatus {
+  const s = (status || '').trim().toLowerCase();
+  if (s === 'pending_approval' || s === 'pending') return 'pending_approval';
+  if (s === 'disabled' || s === 'inactive' || s === 'suspended') return 'disabled';
+  if (s === 'unverified') return 'unverified';
+  return 'active';
+}
+
+function normalizeRole(role?: string | null): SyncedUserRecord['role'] {
+  const r = (role || '').trim().toLowerCase();
+  if (r === 'teacher' || r === 'parent' || r === 'admin') return r;
+  return 'student';
+}
+
+function normalizeParentRelationship(rel?: string | null): string {
+  const r = (rel || '').trim();
+  if (r === 'Father' || r === 'Mother' || r === 'Guardian' || r === 'Other authorised guardian') {
+    return r;
+  }
+  const lower = r.toLowerCase();
+  if (lower === 'father') return 'Father';
+  if (lower === 'mother') return 'Mother';
+  if (lower === 'other authorised guardian' || lower === 'other') {
+    return 'Other authorised guardian';
+  }
+  return 'Guardian';
+}
+
+function formatCreatedDate(iso?: string | null): string | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
 
 export function sanitizeUserRecord<T extends SyncedUserRecord>(
   user: T
@@ -321,27 +385,6 @@ async function readFromStorage(): Promise<
       }
     }
 
-    // Fallback to cache-busted public URL if download() failed transiently
-    const { data: publicUrlData } = bucket.getPublicUrl(STORAGE_PATH);
-    const cacheBustedUrl = `${publicUrlData.publicUrl}?t=${Date.now()}`;
-    const res = await fetch(cacheBustedUrl, {
-      cache: 'no-store',
-      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
-    });
-
-    if (res.ok) {
-      const parsed = (await res.json()) as Partial<CloudSyncPayload>;
-      if (parsed && Array.isArray(parsed.users)) {
-        return {
-          status: 'found',
-          data: {
-            users: parsed.users,
-            deletedKeys: Array.isArray(parsed.deletedKeys) ? parsed.deletedKeys : [],
-          },
-        };
-      }
-    }
-
     return { status: 'error' };
   } catch {
     return { status: 'error' };
@@ -422,7 +465,6 @@ function ensureUniqueStudentCodes(users: SyncedUserRecord[]): {
   const seenCodes = new Set<string>();
   let changed = false;
 
-  // Reserve primary seed codes first
   const rahul = users.find((u) => u.email.toLowerCase() === 'student@fuzion.com');
   if (rahul) {
     if (rahul.studentCode !== 'FA-STU-101') {
@@ -457,10 +499,8 @@ function ensureUniqueStudentCodes(users: SyncedUserRecord[]): {
       return u;
     }
 
-    // Missing or colliding code -> assign a strictly unique one
     const nextCode = allocateUniqueStudentCode(users, undefined, u.id);
     while (seenCodes.has(nextCode)) {
-      // ensure uniqueness against already allocated ones in this pass
       const num = parseInt(nextCode.replace('FA-STU-', ''), 10) || 107;
       let bump = num + 1;
       while (seenCodes.has(`FA-STU-${bump}`)) bump++;
@@ -476,7 +516,125 @@ function ensureUniqueStudentCodes(users: SyncedUserRecord[]): {
   return { users: normalized, changed };
 }
 
-export async function getCloudRegistry(): Promise<CloudSyncPayload & { fromCloud: boolean }> {
+async function readCloudRegistryFromSql(): Promise<{
+  ok: boolean;
+  users: SyncedUserRecord[];
+}> {
+  try {
+    const [accountsRes, studentRes, teacherRes, parentRes, linksRes] = await Promise.all([
+      supabaseServer.from('user_accounts').select('*').order('created_at', { ascending: false }),
+      supabaseServer.from('student_profiles').select('*'),
+      supabaseServer.from('teacher_profiles').select('*'),
+      supabaseServer.from('parent_profiles').select('*'),
+      supabaseServer.from('parent_student_links').select('parent_id, student_id, status'),
+    ]);
+
+    if (accountsRes.error || !Array.isArray(accountsRes.data)) {
+      return { ok: false, users: [] };
+    }
+
+    const studentById = new Map<string, any>();
+    if (!studentRes.error && Array.isArray(studentRes.data)) {
+      for (const sp of studentRes.data) {
+        if (sp?.id) studentById.set(sp.id, sp);
+      }
+    }
+
+    const teacherById = new Map<string, any>();
+    if (!teacherRes.error && Array.isArray(teacherRes.data)) {
+      for (const tp of teacherRes.data) {
+        if (tp?.id) teacherById.set(tp.id, tp);
+      }
+    }
+
+    const parentById = new Map<string, any>();
+    if (!parentRes.error && Array.isArray(parentRes.data)) {
+      for (const pp of parentRes.data) {
+        if (pp?.id) parentById.set(pp.id, pp);
+      }
+    }
+
+    const linkedCodesByParentId = new Map<string, string[]>();
+    if (!linksRes.error && Array.isArray(linksRes.data)) {
+      for (const link of linksRes.data) {
+        if (!link?.parent_id || !link?.student_id) continue;
+        if (link.status && link.status !== 'approved') continue;
+        const sp = studentById.get(link.student_id);
+        const code = sp?.student_code?.trim().toUpperCase();
+        if (!code) continue;
+        const list = linkedCodesByParentId.get(link.parent_id) || [];
+        if (!list.includes(code)) {
+          list.push(code);
+          linkedCodesByParentId.set(link.parent_id, list);
+        }
+      }
+    }
+
+    const users: SyncedUserRecord[] = [];
+    for (const row of accountsRes.data) {
+      if (!row?.id || !row?.email) continue;
+      const role = normalizeRole(row.role);
+      const emailLower = String(row.email).trim().toLowerCase();
+      const base: SyncedUserRecord = {
+        id: row.id,
+        name: row.full_name ?? row.name ?? '',
+        email: emailLower,
+        mobile: row.mobile ?? undefined,
+        phone: row.mobile ?? undefined,
+        role,
+        status: row.status || 'active',
+        passwordHash: row.password_hash || undefined,
+        sessionVersion: typeof row.session_version === 'number' ? row.session_version : 0,
+        createdDate: formatCreatedDate(row.created_at),
+      };
+
+      if (role === 'student') {
+        const sp = studentById.get(row.id);
+        if (sp) {
+          base.studentCode = sp.student_code ?? undefined;
+          base.cefrLevel = sp.cefr_level ?? undefined;
+          base.course = sp.course_selection ?? undefined;
+          base.batch = sp.batch ?? undefined;
+          base.xp = typeof sp.xp === 'number' ? sp.xp : undefined;
+          base.level = typeof sp.level === 'number' ? sp.level : undefined;
+          base.streak = typeof sp.streak === 'number' ? sp.streak : undefined;
+          base.attendanceRate =
+            typeof sp.attendance_rate === 'number' ? sp.attendance_rate : undefined;
+          base.attendance =
+            typeof sp.attendance_rate === 'number' ? sp.attendance_rate : undefined;
+          base.testMarks = sp.test_marks ?? undefined;
+          base.remarks = sp.remarks ?? undefined;
+          base.feeStatus = sp.fee_status ?? undefined;
+          base.feeHistory = Array.isArray(sp.fee_history) ? sp.fee_history : undefined;
+        }
+      } else if (role === 'teacher') {
+        const tp = teacherById.get(row.id);
+        if (tp) {
+          base.qualification = tp.qualification ?? undefined;
+          base.experienceYears = tp.experience_years ?? undefined;
+          base.specialisation = tp.specialisation ?? undefined;
+          base.invitationCodeUsed = tp.invitation_code_used ?? undefined;
+        }
+      } else if (role === 'parent') {
+        const pp = parentById.get(row.id);
+        if (pp) {
+          base.relationship = pp.relationship ?? undefined;
+        }
+        base.linkedStudentCodes = linkedCodesByParentId.get(row.id) ?? [];
+      }
+
+      users.push(base);
+    }
+
+    return { ok: true, users };
+  } catch {
+    return { ok: false, users: [] };
+  }
+}
+
+async function getCloudRegistryFromStorageFallback(): Promise<
+  CloudSyncPayload & { fromCloud: boolean }
+> {
   const readResult = await readFromStorage();
 
   if (readResult.status === 'found') {
@@ -484,6 +642,11 @@ export async function getCloudRegistry(): Promise<CloudSyncPayload & { fromCloud
     const filtered = filterDeleted(readResult.data.users, deletedSet);
     const { users: cleanUsers, changed } = ensureUniqueStudentCodes(filtered);
     const cleanDeleted = Array.from(deletedSet);
+    for (const u of cleanUsers) {
+      if (typeof u.sessionVersion === 'number' && u.sessionVersion > 0) {
+        setUserSessionVersion({ userId: u.id, email: u.email }, u.sessionVersion);
+      }
+    }
     syncMemoryCache(cleanUsers, cleanDeleted);
     if (changed) {
       await saveCloudRegistry(cleanUsers, cleanDeleted);
@@ -492,17 +655,18 @@ export async function getCloudRegistry(): Promise<CloudSyncPayload & { fromCloud
   }
 
   if (readResult.status === 'missing') {
-    // Cloud JSON does not exist yet: seed initial accounts + students once,
-    // respecting any keys already in deletedUserKeysRegistry.
     const deletedSet = new Set(deletedUserKeysRegistry);
     const seeded = filterDeleted(INITIAL_SEED_USERS, deletedSet);
     const deletedArr = Array.from(deletedSet);
-    await saveCloudRegistry(seeded, deletedArr);
-    return { users: seeded, deletedKeys: deletedArr, fromCloud: true };
+    const saved = await saveCloudRegistry(seeded, deletedArr);
+    return { users: seeded, deletedKeys: deletedArr, fromCloud: saved };
   }
 
-  // Storage unreachable: fall back to in-process cache (seeded if empty)
-  if (memoryUsersRegistry.length === 0 && deletedUserKeysRegistry.size === 0) {
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    memoryUsersRegistry.length === 0 &&
+    deletedUserKeysRegistry.size === 0
+  ) {
     const seeded = filterDeleted(INITIAL_SEED_USERS, deletedUserKeysRegistry);
     syncMemoryCache(seeded, []);
   }
@@ -513,11 +677,207 @@ export async function getCloudRegistry(): Promise<CloudSyncPayload & { fromCloud
   };
 }
 
+export async function getCloudRegistry(): Promise<CloudSyncPayload & { fromCloud: boolean }> {
+  const sqlResult = await readCloudRegistryFromSql();
+  if (sqlResult.ok) {
+    for (const u of sqlResult.users) {
+      if (typeof u.sessionVersion === 'number' && u.sessionVersion > 0) {
+        setUserSessionVersion({ userId: u.id, email: u.email }, u.sessionVersion);
+      }
+    }
+    syncMemoryCache(sqlResult.users, []);
+    return { users: sqlResult.users, deletedKeys: [], fromCloud: true };
+  }
+
+  return getCloudRegistryFromStorageFallback();
+}
+
+async function upsertRoleProfile(
+  user: SyncedUserRecord,
+  allUsers: SyncedUserRecord[],
+  syncParentLinks: boolean
+): Promise<boolean> {
+  if (user.role === 'student') {
+    const studentCode = allocateUniqueStudentCode(allUsers, user.studentCode, user.id);
+    const { error } = await supabaseServer.from('student_profiles').upsert(
+      {
+        id: user.id,
+        student_code: studentCode,
+        cefr_level: user.cefrLevel ?? 'B1 Intermediate',
+        course_selection: user.course ?? 'Spoken English & Communication Skills',
+        batch: user.batch ?? 'B1-Evening',
+        xp: user.xp ?? 420,
+        level: user.level ?? 4,
+        streak: user.streak ?? 7,
+        attendance_rate: user.attendanceRate ?? user.attendance ?? 92,
+        test_marks: user.testMarks ?? null,
+        remarks: user.remarks ?? null,
+        fee_status: user.feeStatus ?? 'Unpaid',
+        fee_history: Array.isArray(user.feeHistory) ? user.feeHistory : [],
+      },
+      { onConflict: 'id' }
+    );
+    return !error;
+  }
+
+  if (user.role === 'teacher') {
+    const { error } = await supabaseServer.from('teacher_profiles').upsert(
+      {
+        id: user.id,
+        qualification: user.qualification ?? 'Not specified',
+        experience_years: user.experienceYears ?? '0 Years',
+        specialisation: user.specialisation ?? 'English Communication',
+        invitation_code_used: user.invitationCodeUsed ?? null,
+      },
+      { onConflict: 'id' }
+    );
+    return !error;
+  }
+
+  if (user.role === 'parent') {
+    const rel = normalizeParentRelationship(user.relationship);
+    const { error } = await supabaseServer.from('parent_profiles').upsert(
+      {
+        id: user.id,
+        relationship: rel,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return false;
+
+    if (syncParentLinks && Array.isArray(user.linkedStudentCodes)) {
+      const cleanCodes = Array.from(
+        new Set(user.linkedStudentCodes.map((c) => c.trim().toUpperCase()).filter(Boolean))
+      );
+
+      const { data: existingLinks } = await supabaseServer
+        .from('parent_student_links')
+        .select('id, student_id')
+        .eq('parent_id', user.id);
+
+      const targetStudentIds = new Set<string>();
+      for (const code of cleanCodes) {
+        const student = allUsers.find(
+          (u) => u.role === 'student' && u.studentCode?.trim().toUpperCase() === code
+        );
+        if (student && isUuid(student.id)) {
+          targetStudentIds.add(student.id);
+        }
+      }
+
+      for (const link of existingLinks || []) {
+        if (!targetStudentIds.has(link.student_id)) {
+          await supabaseServer.from('parent_student_links').delete().eq('id', link.id);
+        }
+      }
+
+      if (targetStudentIds.size > 0) {
+        const rows = Array.from(targetStudentIds).map((studentId) => ({
+          parent_id: user.id,
+          student_id: studentId,
+          relationship_title: rel,
+          status: 'approved',
+        }));
+        await supabaseServer
+          .from('parent_student_links')
+          .upsert(rows, { onConflict: 'parent_id,student_id' });
+      }
+    }
+  }
+
+  return true;
+}
+
 export async function upsertCloudUser(
   user: SyncedUserRecord
-): Promise<{ user: SyncedUserRecord; users: SyncedUserRecord[]; deletedKeys: string[] }> {
+): Promise<{
+  user: SyncedUserRecord;
+  users: SyncedUserRecord[];
+  deletedKeys: string[];
+  persisted: boolean;
+}> {
   return withRegistryLock(async () => {
-    const current = await getCloudRegistry();
+    const sqlCurrent = await readCloudRegistryFromSql();
+    if (sqlCurrent.ok) {
+      const emailLower = user.email.trim().toLowerCase();
+      const existingUser = sqlCurrent.users.find(
+        (u) => u.email.toLowerCase() === emailLower || u.id === user.id
+      );
+
+      const resolvedId =
+        existingUser && isUuid(existingUser.id)
+          ? existingUser.id
+          : resolveUserUuid(user.id, emailLower);
+
+      const baseUser: SyncedUserRecord = existingUser
+        ? {
+            ...existingUser,
+            ...user,
+            id: resolvedId,
+            email: emailLower,
+            passwordHash: user.passwordHash ?? existingUser.passwordHash,
+            sessionVersion: user.sessionVersion ?? existingUser.sessionVersion ?? 0,
+          }
+        : {
+            ...user,
+            id: resolvedId,
+            email: emailLower,
+            sessionVersion: user.sessionVersion ?? 0,
+          };
+
+      baseUser.role = normalizeRole(baseUser.role);
+      baseUser.status = normalizeAccountStatus(baseUser.status);
+
+      if (baseUser.role === 'student') {
+        baseUser.studentCode = allocateUniqueStudentCode(
+          sqlCurrent.users,
+          existingUser?.studentCode || baseUser.studentCode,
+          baseUser.id
+        );
+      }
+
+      const { data: upsertedAccount, error: accountError } = await supabaseServer
+        .from('user_accounts')
+        .upsert(
+          {
+            id: baseUser.id,
+            full_name: baseUser.name,
+            email: emailLower,
+            mobile: baseUser.mobile ?? baseUser.phone ?? null,
+            password_hash: baseUser.passwordHash ?? '',
+            role: baseUser.role,
+            status: baseUser.status,
+            session_version: baseUser.sessionVersion ?? 0,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'email' }
+        )
+        .select('id')
+        .single();
+
+      if (!accountError && upsertedAccount) {
+        baseUser.id = upsertedAccount.id;
+        await upsertRoleProfile(
+          baseUser,
+          sqlCurrent.users,
+          Array.isArray(user.linkedStudentCodes)
+        );
+        const refreshed = await getCloudRegistry();
+        const savedUser =
+          refreshed.users.find(
+            (u) => u.email.toLowerCase() === emailLower || u.id === baseUser.id
+          ) || baseUser;
+        return {
+          user: savedUser,
+          users: refreshed.users,
+          deletedKeys: [],
+          persisted: true,
+        };
+      }
+    }
+
+    // Storage / memory fallback when SQL is unavailable
+    const current = await getCloudRegistryFromStorageFallback();
     const emailLower = user.email.trim().toLowerCase();
     const deletedSet = new Set(current.deletedKeys);
     deletedSet.delete(user.id);
@@ -547,7 +907,6 @@ export async function upsertCloudUser(
     }
 
     const savedUser: SyncedUserRecord = baseUser;
-
     if (idx >= 0) {
       users[idx] = savedUser;
     } else {
@@ -555,28 +914,23 @@ export async function upsertCloudUser(
     }
 
     const deletedKeys = Array.from(deletedSet);
-    await saveCloudRegistry(users, deletedKeys);
-    return { user: savedUser, users, deletedKeys };
+    const persisted = await saveCloudRegistry(users, deletedKeys);
+    return { user: savedUser, users, deletedKeys, persisted };
   });
 }
 
 export async function patchCloudUser(
   match: { id?: string; email?: string },
   updates: Partial<SyncedUserRecord>
-): Promise<{ user: SyncedUserRecord | null; users: SyncedUserRecord[]; deletedKeys: string[] }> {
+): Promise<{
+  user: SyncedUserRecord | null;
+  users: SyncedUserRecord[];
+  deletedKeys: string[];
+  persisted: boolean;
+}> {
   return withRegistryLock(async () => {
-    const current = await getCloudRegistry();
     const cleanId = match.id?.trim();
     const cleanEmail = match.email?.trim().toLowerCase();
-
-    const users = [...current.users];
-    const idx = users.findIndex(
-      (u) => (cleanId && u.id === cleanId) || (cleanEmail && u.email.toLowerCase() === cleanEmail)
-    );
-
-    if (idx < 0) {
-      return { user: null, users, deletedKeys: current.deletedKeys };
-    }
 
     const cleanUpdates: Partial<SyncedUserRecord> = {};
     for (const [k, v] of Object.entries(updates)) {
@@ -588,32 +942,231 @@ export async function patchCloudUser(
       cleanUpdates.email = cleanUpdates.email.trim().toLowerCase();
     }
 
-    const updated: SyncedUserRecord = { ...users[idx], ...cleanUpdates };
+    const sqlCurrent = await readCloudRegistryFromSql();
+    if (sqlCurrent.ok) {
+      let existingRow: any = null;
+      let sqlError = false;
+
+      if (cleanId) {
+        const lookupId = isUuid(cleanId) ? cleanId : toDeterministicUuid(cleanId);
+        const res = await supabaseServer
+          .from('user_accounts')
+          .select('*')
+          .eq('id', lookupId)
+          .maybeSingle();
+        if (res.error) sqlError = true;
+        else existingRow = res.data;
+      }
+
+      if (!sqlError && !existingRow && cleanEmail) {
+        const res = await supabaseServer
+          .from('user_accounts')
+          .select('*')
+          .eq('email', cleanEmail)
+          .maybeSingle();
+        if (res.error) sqlError = true;
+        else existingRow = res.data;
+      }
+
+      if (!sqlError) {
+        if (!existingRow) {
+          return { user: null, users: sqlCurrent.users, deletedKeys: [], persisted: false };
+        }
+
+        const existingUser =
+          sqlCurrent.users.find((u) => u.id === existingRow.id) ||
+          ({
+            id: existingRow.id,
+            name: existingRow.full_name ?? existingRow.name ?? '',
+            email: String(existingRow.email).trim().toLowerCase(),
+            mobile: existingRow.mobile ?? undefined,
+            role: normalizeRole(existingRow.role),
+            status: existingRow.status || 'active',
+            passwordHash: existingRow.password_hash || undefined,
+            sessionVersion:
+              typeof existingRow.session_version === 'number' ? existingRow.session_version : 0,
+          } as SyncedUserRecord);
+
+        const merged: SyncedUserRecord = { ...existingUser, ...cleanUpdates };
+        merged.role = normalizeRole(merged.role);
+
+        const passwordChanged =
+          cleanUpdates.passwordHash !== undefined &&
+          cleanUpdates.passwordHash !== existingUser.passwordHash;
+        const normalizedNextStatus =
+          cleanUpdates.status !== undefined
+            ? normalizeAccountStatus(cleanUpdates.status)
+            : undefined;
+        const statusRevoked =
+          normalizedNextStatus !== undefined &&
+          normalizedNextStatus !== 'active' &&
+          normalizedNextStatus !== existingUser.status;
+
+        if (passwordChanged || statusRevoked || cleanUpdates.sessionVersion !== undefined) {
+          const nextVersion = Math.max(
+            (existingUser.sessionVersion ?? 0) + 1,
+            typeof cleanUpdates.sessionVersion === 'number' ? cleanUpdates.sessionVersion : 0
+          );
+          merged.sessionVersion = nextVersion;
+          revokeUserSessions({ userId: merged.id, email: merged.email }, nextVersion);
+        }
+
+        const accountPatch: Record<string, unknown> = {
+          updated_at: new Date().toISOString(),
+        };
+        if (cleanUpdates.name !== undefined) accountPatch.full_name = cleanUpdates.name;
+        if (cleanUpdates.email !== undefined) accountPatch.email = cleanUpdates.email;
+        if (cleanUpdates.mobile !== undefined || cleanUpdates.phone !== undefined) {
+          accountPatch.mobile = cleanUpdates.mobile ?? cleanUpdates.phone ?? null;
+        }
+        if (cleanUpdates.passwordHash !== undefined) {
+          accountPatch.password_hash = cleanUpdates.passwordHash;
+        }
+        if (cleanUpdates.role !== undefined) {
+          accountPatch.role = merged.role;
+        }
+        if (normalizedNextStatus !== undefined) {
+          merged.status = normalizedNextStatus;
+          accountPatch.status = normalizedNextStatus;
+        }
+        if (merged.sessionVersion !== existingUser.sessionVersion) {
+          accountPatch.session_version = merged.sessionVersion ?? 0;
+        }
+
+        const { error: updateError } = await supabaseServer
+          .from('user_accounts')
+          .update(accountPatch)
+          .eq('id', existingRow.id);
+
+        if (!updateError) {
+          await upsertRoleProfile(
+            merged,
+            sqlCurrent.users,
+            cleanUpdates.linkedStudentCodes !== undefined
+          );
+          const refreshed = await getCloudRegistry();
+          const updated =
+            refreshed.users.find((u) => u.id === existingRow.id) || merged;
+          return {
+            user: updated,
+            users: refreshed.users,
+            deletedKeys: [],
+            persisted: true,
+          };
+        }
+      }
+    }
+
+    // Storage / memory fallback
+    const current = await getCloudRegistryFromStorageFallback();
+    const users = [...current.users];
+    const idx = users.findIndex(
+      (u) => (cleanId && u.id === cleanId) || (cleanEmail && u.email.toLowerCase() === cleanEmail)
+    );
+
+    if (idx < 0) {
+      return { user: null, users, deletedKeys: current.deletedKeys, persisted: false };
+    }
+
+    const existing = users[idx];
+    const updated: SyncedUserRecord = { ...existing, ...cleanUpdates };
+
+    const passwordChanged =
+      cleanUpdates.passwordHash !== undefined && cleanUpdates.passwordHash !== existing.passwordHash;
+    const statusRevoked =
+      cleanUpdates.status !== undefined &&
+      cleanUpdates.status.toLowerCase() !== 'active' &&
+      cleanUpdates.status !== existing.status;
+
+    if (passwordChanged || statusRevoked || cleanUpdates.sessionVersion !== undefined) {
+      const nextVersion = Math.max(
+        (existing.sessionVersion ?? 0) + 1,
+        typeof cleanUpdates.sessionVersion === 'number' ? cleanUpdates.sessionVersion : 0
+      );
+      updated.sessionVersion = nextVersion;
+      revokeUserSessions({ userId: updated.id, email: updated.email }, nextVersion);
+    }
+
     users[idx] = updated;
 
-    await saveCloudRegistry(users, current.deletedKeys);
-    return { user: updated, users, deletedKeys: current.deletedKeys };
+    const persisted = await saveCloudRegistry(users, current.deletedKeys);
+    return { user: updated, users, deletedKeys: current.deletedKeys, persisted };
   });
 }
 
 export async function deleteCloudUser(
   match: { id?: string; email?: string }
-): Promise<{ users: SyncedUserRecord[]; deletedKeys: string[] }> {
+): Promise<{ users: SyncedUserRecord[]; deletedKeys: string[]; persisted: boolean }> {
   return withRegistryLock(async () => {
-    const current = await getCloudRegistry();
     const cleanId = match.id?.trim();
     const cleanEmail = match.email?.trim().toLowerCase();
 
+    const sqlCurrent = await readCloudRegistryFromSql();
+    if (sqlCurrent.ok) {
+      const lookupId = cleanId
+        ? isUuid(cleanId)
+          ? cleanId
+          : toDeterministicUuid(cleanId)
+        : undefined;
+
+      const matchedUsers = sqlCurrent.users.filter(
+        (u) =>
+          (cleanId && (u.id === cleanId || u.id === lookupId)) ||
+          (cleanEmail && u.email.toLowerCase() === cleanEmail)
+      );
+
+      for (const u of matchedUsers) {
+        revokeUserSessions({ userId: u.id, email: u.email }, (u.sessionVersion ?? 0) + 1);
+      }
+      if (matchedUsers.length === 0 && (cleanId || cleanEmail)) {
+        revokeUserSessions({ userId: cleanId, email: cleanEmail }, Date.now());
+      }
+
+      let deleteError = false;
+      if (lookupId) {
+        const { error } = await supabaseServer
+          .from('user_accounts')
+          .delete()
+          .eq('id', lookupId);
+        if (error) deleteError = true;
+      }
+      if (!deleteError && cleanEmail) {
+        const { error } = await supabaseServer
+          .from('user_accounts')
+          .delete()
+          .eq('email', cleanEmail);
+        if (error) deleteError = true;
+      }
+
+      if (!deleteError) {
+        const refreshed = await getCloudRegistry();
+        const deletedKeys = [cleanId, cleanEmail].filter((v): v is string => Boolean(v));
+        return { users: refreshed.users, deletedKeys, persisted: true };
+      }
+    }
+
+    // Storage / memory fallback
+    const current = await getCloudRegistryFromStorageFallback();
     const deletedSet = new Set(current.deletedKeys);
     if (cleanId) deletedSet.add(cleanId);
     if (cleanEmail) deletedSet.add(cleanEmail);
+
+    const matchedUsers = current.users.filter(
+      (u) => (cleanId && u.id === cleanId) || (cleanEmail && u.email.toLowerCase() === cleanEmail)
+    );
+    for (const u of matchedUsers) {
+      revokeUserSessions({ userId: u.id, email: u.email }, (u.sessionVersion ?? 0) + 1);
+    }
+    if (matchedUsers.length === 0 && (cleanId || cleanEmail)) {
+      revokeUserSessions({ userId: cleanId, email: cleanEmail }, Date.now());
+    }
 
     const remaining = current.users.filter(
       (u) => !((cleanId && u.id === cleanId) || (cleanEmail && u.email.toLowerCase() === cleanEmail))
     );
     const deletedKeys = Array.from(deletedSet);
-    await saveCloudRegistry(remaining, deletedKeys);
-    return { users: remaining, deletedKeys };
+    const persisted = await saveCloudRegistry(remaining, deletedKeys);
+    return { users: remaining, deletedKeys, persisted };
   });
 }
 
@@ -668,17 +1221,6 @@ async function readResetTokensFromStorage(): Promise<StoredResetToken[]> {
         return parsed.tokens;
       }
     }
-    const { data: pubData } = bucket.getPublicUrl(RESET_TOKENS_PATH);
-    if (pubData?.publicUrl) {
-      const res = await fetch(`${pubData.publicUrl}?t=${Date.now()}`, { cache: 'no-store' });
-      if (res.ok) {
-        const parsed = (await res.json()) as { tokens?: StoredResetToken[] };
-        if (Array.isArray(parsed.tokens)) {
-          globalForResetCache.__fuzionPersistentResetTokens = parsed.tokens;
-          return parsed.tokens;
-        }
-      }
-    }
   } catch {
     // Fallback to in-process cache
   }
@@ -705,19 +1247,55 @@ async function writeResetTokensToStorage(tokens: StoredResetToken[]): Promise<bo
   }
 }
 
+function decodeResetEmailAndRole(rawEmail: string): {
+  role?: SyncedUserRecord['role'];
+  email: string;
+} {
+  const match = rawEmail.match(/^(student|teacher|parent|admin):(.+)$/i);
+  if (match) {
+    return {
+      role: normalizeRole(match[1]),
+      email: match[2].trim().toLowerCase(),
+    };
+  }
+  return { email: rawEmail.trim().toLowerCase() };
+}
+
 /**
- * Persist a hashed password reset token in cloud storage so it works across
- * serverless invocations and browser sessions.
+ * Persist a hashed password reset token in `public.password_reset_tokens`
+ * (falling back to cloud storage only on SQL error).
  */
 export async function savePasswordResetToken(record: StoredResetToken): Promise<boolean> {
   return withRegistryLock(async () => {
+    const emailLower = record.email.trim().toLowerCase();
+    const encodedEmail = `${record.role}:${emailLower}`;
+
+    try {
+      await supabaseServer
+        .from('password_reset_tokens')
+        .delete()
+        .in('email', [encodedEmail, emailLower]);
+
+      const { error } = await supabaseServer.from('password_reset_tokens').insert({
+        email: encodedEmail,
+        token: record.tokenHash,
+        expires_at: new Date(record.expiresAt).toISOString(),
+        is_used: false,
+      });
+
+      if (!error) {
+        return true;
+      }
+    } catch {
+      // Fall back to storage below
+    }
+
     const existing = await readResetTokensFromStorage();
     const now = Date.now();
-    // Replace any older pending tokens for the same email + role
     const filtered = existing.filter(
       (t) =>
         t.expiresAt > now &&
-        !(t.email.toLowerCase() === record.email.toLowerCase() && t.role === record.role)
+        !(t.email.toLowerCase() === emailLower && t.role === record.role)
     );
     filtered.push(record);
     return writeResetTokensToStorage(filtered);
@@ -731,11 +1309,53 @@ export async function consumePasswordResetToken(
   tokenHash: string
 ): Promise<StoredResetToken | null> {
   return withRegistryLock(async () => {
+    try {
+      const nowIso = new Date().toISOString();
+      const { data, error } = await supabaseServer
+        .from('password_reset_tokens')
+        .update({ is_used: true })
+        .eq('token', tokenHash)
+        .eq('is_used', false)
+        .gt('expires_at', nowIso)
+        .select('email, token, expires_at')
+        .maybeSingle();
+
+      if (!error) {
+        if (!data) {
+          return null;
+        }
+        const decoded = decodeResetEmailAndRole(data.email);
+        let role = decoded.role;
+        if (!role) {
+          const { data: acct } = await supabaseServer
+            .from('user_accounts')
+            .select('role')
+            .eq('email', decoded.email)
+            .maybeSingle();
+          role = normalizeRole(acct?.role);
+        }
+        return {
+          tokenHash: data.token,
+          email: decoded.email,
+          role,
+          expiresAt: new Date(data.expires_at).getTime(),
+        };
+      }
+    } catch {
+      // Fall back to storage below
+    }
+
     const existing = await readResetTokensFromStorage();
     const now = Date.now();
     const match = existing.find((t) => t.tokenHash === tokenHash && t.expiresAt > now) || null;
+    if (!match) {
+      return null;
+    }
     const remaining = existing.filter((t) => t.expiresAt > now && t.tokenHash !== tokenHash);
-    await writeResetTokensToStorage(remaining);
+    const persisted = await writeResetTokensToStorage(remaining);
+    if (!persisted) {
+      return null;
+    }
     return match;
   });
 }
